@@ -1,24 +1,61 @@
-import { test } from 'node:test'
+import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { dateDays, daysInYear, leaveDaysByYear, getBalance, checkLeaveFits } from './leave.js'
+import { dateDays, daysInYear, leaveDays, leaveDaysByYear, getBalance, checkLeaveFits, setPublicHolidays } from './leave.js'
 
 const S = 'staff-1'
 const leave = (type, start_date, end_date, status = 'Approved') => ({ staff_id: S, type, start_date, end_date, status })
 const bal = (year, type, limit_days, opening_used = 0) => ({ staff_id: S, year, type, limit_days, opening_used })
 
+afterEach(() => setPublicHolidays([]))
+
 test('day counting', () => {
   assert.equal(dateDays('2026-12-30', '2027-01-02'), 4)
-  assert.equal(daysInYear('2026-12-30', '2027-01-02', 2026), 2)
-  assert.equal(daysInYear('2026-12-30', '2027-01-02', 2027), 2)
-  assert.equal(daysInYear('2026-12-30', '2027-01-02', 2025), 0)
-  assert.deepEqual(leaveDaysByYear('2026-12-30', '2027-01-02'), { 2026: 2, 2027: 2 })
-  assert.deepEqual(leaveDaysByYear('2026-03-01', '2026-03-03'), { 2026: 3 })
-  assert.equal(dateDays('2026-03-08', '2026-03-09'), 2) // across a DST-free zone, still exact
+  assert.equal(daysInYear('2026-12-30', '2027-01-02', 2026, 'MC'), 2) // Wed, Thu
+  assert.equal(daysInYear('2026-12-30', '2027-01-02', 2027, 'MC'), 2) // Fri, Sat
+  assert.equal(daysInYear('2026-12-30', '2027-01-02', 2025, 'MC'), 0)
+  assert.deepEqual(leaveDaysByYear('2026-12-30', '2027-01-02', 'MC'), { 2026: 2, 2027: 2 })
+  assert.deepEqual(leaveDaysByYear('2026-03-02', '2026-03-04', 'AL'), { 2026: 3 })
+})
+
+test('AL and MC skip Sundays', () => {
+  // Mon 2 Feb - Thu 12 Feb 2026: 11 calendar days, Sunday 8 Feb not counted
+  assert.equal(leaveDays('2026-02-02', '2026-02-12', 'AL'), 10)
+  assert.equal(leaveDays('2026-02-02', '2026-02-12', 'MC'), 10)
+  // cross-year with a Sunday: Wed 30 Dec - Sun 3 Jan
+  assert.deepEqual(leaveDaysByYear('2026-12-30', '2027-01-03', 'MC'), { 2026: 2, 2027: 2 })
+})
+
+test('AL and MC skip public holidays, UPL counts every day', () => {
+  setPublicHolidays(['2026-02-17', '2026-02-18'])
+  // Mon 16 - Sun 22 Feb: 7 days - CNY x2 - Sunday = 4
+  assert.equal(leaveDays('2026-02-16', '2026-02-22', 'AL'), 4)
+  assert.equal(leaveDays('2026-02-16', '2026-02-22', 'MC'), 4)
+  assert.equal(leaveDays('2026-02-16', '2026-02-22', 'UPL'), 7)
+})
+
+test('replacement holiday for a Sunday holiday is skipped too', () => {
+  setPublicHolidays(['2026-11-09']) // Deepavali replacement (8 Nov is a Sunday)
+  // Sat 7 - Tue 10 Nov: Sat + Tue = 2
+  assert.equal(leaveDays('2026-11-07', '2026-11-10', 'AL'), 2)
+})
+
+test('holidays reduce the balance deduction', () => {
+  setPublicHolidays(['2026-02-17', '2026-02-18'])
+  const b = getBalance([leave('AL', '2026-02-16', '2026-02-22')], S, 'AL', [bal(2026, 'AL', 16)], 2026)
+  assert.equal(b.taken, 4)
+  assert.equal(b.remaining, 12)
+})
+
+test('leave only on Sundays / holidays is refused as not needed', () => {
+  setPublicHolidays(['2026-05-01'])
+  assert.match(checkLeaveFits([], [bal(2026, 'AL', 16)], S, 'AL', '2026-02-22', '2026-02-22'), /all Sundays or public holidays/)
+  assert.match(checkLeaveFits([], [bal(2026, 'MC', 14)], S, 'MC', '2026-05-01', '2026-05-01'), /all Sundays or public holidays/)
+  assert.equal(checkLeaveFits([], [bal(2026, 'MC', 14)], S, 'MC', '2026-05-01', '2026-05-02'), '') // Sat counts
 })
 
 test('opening_used counts as used and keeps the old remaining balance', () => {
-  // Adan 2026 AL: old limit 15 -> 16 with opening 1, 10 days taken -> 5 left (same as before)
-  const b = getBalance([leave('AL', '2026-02-01', '2026-02-10')], S, 'AL', [bal(2026, 'AL', 16, 1)], 2026)
+  // Adan 2026 AL: old limit 15 -> 16 with opening 1, 10 working days taken -> 5 left (same as before)
+  const b = getBalance([leave('AL', '2026-02-02', '2026-02-12')], S, 'AL', [bal(2026, 'AL', 16, 1)], 2026)
   assert.equal(b.used, 11)
   assert.equal(b.remaining, 5)
   assert.equal(b.available, 5)
@@ -26,7 +63,7 @@ test('opening_used counts as used and keeps the old remaining balance', () => {
 
 test('leave in other years does not reduce this year (old bug)', () => {
   const balances = [bal(2026, 'MC', 14), bal(2027, 'MC', 14)]
-  const leaves = [leave('MC', '2026-05-01', '2026-05-03')]
+  const leaves = [leave('MC', '2026-05-04', '2026-05-06')]
   assert.equal(getBalance(leaves, S, 'MC', balances, 2027).remaining, 14)
   assert.equal(getBalance(leaves, S, 'MC', balances, 2026).remaining, 11)
 })
@@ -40,7 +77,7 @@ test('cross-year leave is split by year', () => {
 
 test('AL from last year is usable until 31 Dec and used first', () => {
   const balances = [bal(2026, 'AL', 16, 1), bal(2027, 'AL', 16)]
-  const leaves = [leave('AL', '2026-02-01', '2026-02-10'), leave('AL', '2027-03-01', '2027-03-03')]
+  const leaves = [leave('AL', '2026-02-02', '2026-02-12'), leave('AL', '2027-03-01', '2027-03-03')]
   // 2026: 16 - 1 - 10 = 5 left, carried into 2027
   const b = getBalance(leaves, S, 'AL', balances, 2027)
   assert.equal(b.carry, 2) // 5 carried, 3 used from it
@@ -61,14 +98,14 @@ test('AL carry is only one year (expires after 31 Dec)', () => {
 
 test('pending and rejected leave do not count', () => {
   const balances = [bal(2026, 'MC', 14)]
-  const leaves = [leave('MC', '2026-05-01', '2026-05-03', 'Pending'), leave('MC', '2026-06-01', '2026-06-03', 'Rejected')]
+  const leaves = [leave('MC', '2026-05-04', '2026-05-06', 'Pending'), leave('MC', '2026-06-01', '2026-06-03', 'Rejected')]
   assert.equal(getBalance(leaves, S, 'MC', balances, 2026).remaining, 14)
 })
 
 test('checkLeaveFits checks each year separately', () => {
   const balances = [bal(2026, 'AL', 8, 7), bal(2027, 'AL', 8)] // 1 day left in 2026
   assert.equal(checkLeaveFits([], balances, S, 'AL', '2026-12-31', '2027-01-02'), '') // 1 in 2026 + 2 in 2027
-  assert.match(checkLeaveFits([], balances, S, 'AL', '2026-12-30', '2027-01-02'), /2 AL days in 2026, but only 1/)
+  assert.match(checkLeaveFits([], balances, S, 'AL', '2026-12-30', '2027-01-02'), /2 AL days in 2026, but only 1 is left/)
   assert.match(checkLeaveFits([], [bal(2026, 'AL', 8)], S, 'AL', '2026-12-31', '2027-01-01'), /2027 balance has not been set up/)
   assert.equal(checkLeaveFits([], [], S, 'UPL', '2026-01-01', '2026-01-05'), '')
 })
