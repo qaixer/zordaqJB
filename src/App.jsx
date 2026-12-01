@@ -188,7 +188,8 @@ function InviteSetupScreen({ onComplete }) {
     try {
       const { data, error: updateError } = await supabase.auth.updateUser({ password: form.password, data: { full_name: form.full_name.trim(), nickname: form.nickname.trim() } })
       if (updateError) throw updateError
-      const { data: profile, error: profileError } = await supabase.from('profiles').update({ full_name: form.full_name.trim(), nickname: form.nickname.trim() }).eq('id', data.user.id).select().single()
+      if (!data.user) throw new Error('The invitation link could not be verified.')
+      const { data: profile, error: profileError } = await supabase.rpc('complete_own_profile', { p_full_name: form.full_name.trim(), p_nickname: form.nickname.trim() })
       if (profileError) throw profileError
       window.history.replaceState({}, '', window.location.pathname)
       onComplete(profile)
