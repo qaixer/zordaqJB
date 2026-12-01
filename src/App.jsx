@@ -241,6 +241,11 @@ function StaffDashboard({ user, attendance, settings, leaves, balances, appointm
   return <div className="grid gap-5"><div className="grid gap-4 sm:grid-cols-2"><StatCard label="Days present this month" value="1" hint="From attendance records" icon={CalendarDays} /><StatCard label="Job Card" value={activeJobCards} hint="Open job cards · Click to view" icon={ClipboardList} onClick={() => setActive('job-cards')} /></div><StatCard label="Today's Appointment" value={todaysAppointments} hint="Scheduled today · Open calendar" icon={CalendarRange} onClick={() => setActive('appointments')} /><ClockCard user={user} settings={settings} attendance={attendance} onClock={onClock} notice={notice} /><div className="grid gap-5 lg:grid-cols-[1.2fr_.8fr]"><Card><div className="flex items-center justify-between"><div><h3 className="font-bold text-white">Recent activity</h3><p className="mt-1 text-xs text-slate-500">Your personal records</p></div><button onClick={() => setActive('leave')} className="text-xs font-bold text-electric hover:text-white">View leave <ArrowRight className="ml-1 inline" size={13} /></button></div><div className="mt-5 grid gap-2">{own.slice(0, 4).map((item) => <div key={item.id} className="flex items-center gap-3 rounded-2xl bg-white/[.03] p-3"><div className={`grid h-9 w-9 place-items-center rounded-xl ${item.type === 'in' ? 'bg-lime/10 text-lime' : 'bg-electric/10 text-electric'}`}>{item.type === 'in' ? <ArrowRight size={16} /> : <LogOut size={16} />}</div><div className="flex-1"><div className="text-sm font-semibold text-slate-200">Clock {item.type === 'in' ? 'In' : 'Out'}</div><div className="text-xs text-slate-500">{formatDate(item.timestamp)} · GPS {item.distance_m}m</div></div><div className="text-sm font-bold text-white">{formatTime(item.timestamp)}</div></div>)}{!own.length && <Empty title="No records yet" text="Clock in to start recording your day." />}</div></Card><Card><div className="flex items-center justify-between"><div><h3 className="font-bold text-white">Leave balance</h3><p className="mt-1 text-xs text-slate-500">Year {yearLocal()}</p></div><button onClick={() => setActive('leave')} className="grid h-9 w-9 place-items-center rounded-xl bg-white/5 text-slate-300"><Plus size={17} /></button></div><div className="mt-5 grid gap-3">{STAFF_LEAVE_TYPES.map((type) => { const item = getBalance(leaves, user.id, type, balances); return <div key={type} className="rounded-2xl border border-white/10 p-3"><div className="flex items-center justify-between text-sm"><span className="font-bold text-white">{type}</span><span className="text-slate-400">{item.used} / {item.limit} days</span></div><div className="mt-3 h-2 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-electric" style={{ width: `${Math.min(100, (item.used / Math.max(1, item.limit)) * 100)}%` }} /></div><div className="mt-2 text-xs text-slate-500">Baki {item.remaining} days</div></div> })}</div></Card></div></div>
 }
 
+// Rows from the leave_entitlements RPC -> { `${staff_id}:${type}`: { min, entitled, left } }
+function entitlementMap(rows) {
+  return Object.fromEntries((rows || []).map((row) => [`${row.staff_id}:${row.type}`, { min: row.min_days, entitled: row.entitled_days, left: row.date_left }]))
+}
+
 // e.g. "3 days", "5 days (4 in 2026, 1 in 2027)", "3 days · 2 Sun/holiday not counted"
 function leaveDaysLabel(start, end, type) {
   const byYear = Object.entries(leaveDaysByYear(start, end, type))
@@ -286,16 +291,16 @@ function AdminOverview({ users, attendance, leaves, appointments, setActive }) {
 
 function StaffBalanceCell({ person, type, leaves, balances, min, onBalanceSave }) {
   const balance = getBalance(leaves, person.id, type, balances)
-  const belowMin = min !== undefined && !balance.missing && balance.limit < min
+  const belowMin = min !== undefined && !balance.missing && balance.fullLimit < min
   async function save(event) {
     const input = event.target
     const result = await onBalanceSave(person.id, type, { limit_days: input.value })
-    if (result?.error) input.value = balance.limit
+    if (result?.error) input.value = balance.fullLimit
   }
-  return <div className="grid gap-1 pr-5"><div className="font-bold text-white">{balance.missing ? '—' : `${balance.remaining} days`}</div><div className="text-xs text-slate-500">Used {balance.used} / {balance.limit}</div>{balance.opening ? <div className="text-xs text-slate-500">incl. {balance.opening} before system</div> : null}<CarryNote balance={balance} /><Input key={`${balance.limit}`} aria-label={`${person.nickname} ${type} annual limit`} className="min-h-9 !w-[5.25rem] px-1 text-center" type="number" min={min ?? 0} defaultValue={balance.limit} onBlur={save} />{min !== undefined && <div className={`text-xs ${belowMin ? 'text-red-200' : 'text-slate-500'}`}>{belowMin ? `Below Act minimum (${min})` : `Act minimum ${min}`}</div>}</div>
+  return <div className="grid gap-1 pr-5"><div className="font-bold text-white">{balance.missing ? '—' : `${balance.remaining} days`}</div><div className="text-xs text-slate-500">Used {balance.used} / {balance.limit}</div>{balance.leftOn && <div className="text-xs text-ember">Pro-rated {balance.limit} of {balance.fullLimit} · left {formatDate(balance.leftOn)}</div>}{balance.leftOn && (balance.over ? <div className="text-xs font-bold text-red-200">Over by {balance.over} days · settle in final pay</div> : balance.remaining ? <div className="text-xs text-lime">{balance.remaining} days unused · settle in final pay</div> : null)}{balance.opening ? <div className="text-xs text-slate-500">incl. {balance.opening} before system</div> : null}<CarryNote balance={balance} /><Input key={`${balance.fullLimit}`} aria-label={`${person.nickname} ${type} annual limit`} className="min-h-9 !w-[5.25rem] px-1 text-center" type="number" min={min ?? 0} defaultValue={balance.fullLimit} onBlur={save} />{min !== undefined && <div className={`text-xs ${belowMin ? 'text-red-200' : 'text-slate-500'}`}>{belowMin ? `Below Act minimum (${min})` : `Act minimum ${min}`}</div>}</div>
 }
 
-function PeoplePage({ users, leaves, balances, minimums = {}, joinDates = {}, onToggle, onBalanceSave, onEdit, onInvite }) {
+function PeoplePage({ users, leaves, balances, minimums = {}, employment = {}, onToggle, onBalanceSave, onEdit, onInvite }) {
   const [editor, setEditor] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -307,7 +312,7 @@ function PeoplePage({ users, leaves, balances, minimums = {}, joinDates = {}, on
     setError('')
     const row = (type) => balances.find((item) => item.staff_id === person.id && Number(item.year) === yearLocal() && item.type === type)
     setEditor({ id: person.id, role: person.role, full_name: person.full_name, nickname: person.nickname, email: person.email, password: '', confirm_password: '',
-      date_joined: joinDates[person.id] || '', opening_AL: String(row('AL')?.opening_used ?? 0), opening_MC: String(row('MC')?.opening_used ?? 0) })
+      date_joined: employment[person.id]?.date_joined || '', date_left: employment[person.id]?.date_left || '', opening_AL: String(row('AL')?.opening_used ?? 0), opening_MC: String(row('MC')?.opening_used ?? 0) })
   }
   async function submitEditor(event) {
     event.preventDefault(); setError(''); setBusy(true)
@@ -323,7 +328,7 @@ function PeoplePage({ users, leaves, balances, minimums = {}, joinDates = {}, on
     if (result?.error) setInviteError(result.error); else { setInviteMessage(result?.message || 'Invitation link sent successfully.'); setInviteEmail('') }
     setInviteBusy(false)
   }
-  return <div className="grid gap-5"><Card className="border-electric/20 bg-[linear-gradient(135deg,rgba(124,156,255,.14),rgba(18,26,53,.82)_60%)]"><div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between"><div className="flex items-start gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-electric/15 text-electric"><Mail size={20} /></div><div><Badge tone="blue">Invite staff</Badge><h2 className="mt-3 text-xl font-black text-white">Send a registration link by email</h2><p className="mt-1 max-w-xl text-sm text-slate-400">Staff can no longer register from the main page. Enter an email and they will complete their name and password through the invitation link.</p></div></div><form onSubmit={submitInvite} className="flex w-full flex-col gap-2 sm:flex-row lg:max-w-xl"><Input aria-label="Staff invitation email" type="email" required value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} placeholder="staff@example.com" /><Button disabled={inviteBusy} className="shrink-0"><Mail size={16} /> {inviteBusy ? 'Sending…' : 'Send registration link'}</Button></form></div>{inviteMessage && <div className="mt-4 rounded-2xl border border-lime/20 bg-lime/10 px-3 py-3 text-sm text-lime">{inviteMessage}</div>}{inviteError && <div className="mt-4 rounded-2xl border border-red-300/20 bg-red-400/10 px-3 py-3 text-sm text-red-100">{inviteError}</div>}</Card><Card><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-black text-white">Staff</h2><p className="mt-1 text-sm text-slate-500">Manage staff access and current MC/AL balances.</p></div><Badge tone="blue">{users.filter((item) => item.role === 'staff').length} staff</Badge></div><div className="mt-5 overflow-x-auto"><table className="w-max whitespace-nowrap text-left text-sm"><thead className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-3 pr-[10px]">Name</th><th className="pb-3">MC balance</th><th className="pb-3">AL balance</th><th className="pb-3">Status</th><th className="pb-3 text-right">Actions</th></tr></thead><tbody className="divide-y divide-white/5">{users.map((person) => <tr key={person.id}><td className="py-4 pr-[10px]"><div className="font-bold text-white">{person.nickname}</div><div className="text-xs capitalize text-slate-500">{person.role}</div>{person.role === 'staff' && (joinDates[person.id] ? <div className="text-xs text-slate-500">Joined {formatDate(joinDates[person.id])}</div> : <div className="text-xs text-ember">Date joined not set</div>)}</td><td className="py-4">{person.role === 'staff' && <StaffBalanceCell person={person} type="MC" leaves={leaves} balances={balances} min={minimums[`${person.id}:MC`]} onBalanceSave={onBalanceSave} />}</td><td className="py-4">{person.role === 'staff' && <StaffBalanceCell person={person} type="AL" leaves={leaves} balances={balances} min={minimums[`${person.id}:AL`]} onBalanceSave={onBalanceSave} />}</td><td className="py-4"><Badge tone={person.is_active ? 'green' : 'red'}>{person.is_active ? 'Active' : 'Deactivated'}</Badge></td><td className="py-4 text-right"><div className="flex justify-end gap-2">{<Button variant="secondary" className="min-h-9" onClick={() => openEditor(person)}><Pencil size={14} /> Edit</Button>}{person.role === 'staff' && <Button variant={person.is_active ? 'danger' : 'secondary'} className="min-h-9" onClick={() => onToggle(person.id)}>{person.is_active ? 'Deactivate' : 'Activate'}</Button>}</div></td></tr>)}</tbody></table></div><p className="mt-4 text-xs text-slate-500">Baki dikira daripada had tahunan selepas cuti Approved. Ubah had di ruangan nombor dan tinggalkan field untuk simpan.</p></Card>{editor && <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4"><Card className="max-h-[90vh] w-full max-w-lg overflow-y-auto"><div className="flex items-start justify-between"><div><Badge tone="blue">Staff profile</Badge><h2 className="mt-3 text-xl font-black text-white">Edit staff details</h2><p className="mt-1 text-sm text-slate-500">Changes are saved directly to the profile.</p></div><button onClick={() => setEditor(null)} className="rounded-xl p-2 text-slate-500 hover:bg-white/5"><X size={18} /></button></div><form onSubmit={submitEditor} className="mt-5 grid gap-4"><Field label="Full name"><Input required value={editor.full_name} onChange={(e) => setEditor({ ...editor, full_name: e.target.value })} /></Field><Field label="Nickname"><Input required value={editor.nickname} onChange={(e) => setEditor({ ...editor, nickname: e.target.value })} /></Field><Field label="Login email" hint="The Auth email must be changed through account recovery; this field is locked here."><Input value={editor.email} readOnly className="cursor-not-allowed opacity-60" /></Field>{editor.role === 'staff' && <Field label="Date joined" hint="Sets the Employment Act minimum for AL and MC. Shared with the payroll system."><Input type="date" value={editor.date_joined} onChange={(e) => setEditor({ ...editor, date_joined: e.target.value })} /></Field>}{editor.role === 'staff' && <div className="grid gap-4 sm:grid-cols-2"><Field label={`AL taken before system (${yearLocal()})`} hint="Opening balance, counts as used."><Input type="number" min="0" value={editor.opening_AL} onChange={(e) => setEditor({ ...editor, opening_AL: e.target.value })} /></Field><Field label={`MC taken before system (${yearLocal()})`} hint="Opening balance, counts as used."><Input type="number" min="0" value={editor.opening_MC} onChange={(e) => setEditor({ ...editor, opening_MC: e.target.value })} /></Field></div>}{editor.role === 'staff' && <><Field label="New password for staff" hint="Optional. Leave blank to keep the current password."><Input type="password" minLength={6} value={editor.password} onChange={(e) => setEditor({ ...editor, password: e.target.value })} placeholder="Minimum 6 characters" /></Field><Field label="Confirm new password"><Input type="password" minLength={6} value={editor.confirm_password} onChange={(e) => setEditor({ ...editor, confirm_password: e.target.value })} /></Field></>}{error && <div className="rounded-2xl bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}<div className="flex gap-2"><Button type="button" variant="secondary" className="flex-1" onClick={() => setEditor(null)}>Cancel</Button><Button type="submit" className="flex-1" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</Button></div></form></Card></div>}</div>
+  return <div className="grid gap-5"><Card className="border-electric/20 bg-[linear-gradient(135deg,rgba(124,156,255,.14),rgba(18,26,53,.82)_60%)]"><div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between"><div className="flex items-start gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-electric/15 text-electric"><Mail size={20} /></div><div><Badge tone="blue">Invite staff</Badge><h2 className="mt-3 text-xl font-black text-white">Send a registration link by email</h2><p className="mt-1 max-w-xl text-sm text-slate-400">Staff can no longer register from the main page. Enter an email and they will complete their name and password through the invitation link.</p></div></div><form onSubmit={submitInvite} className="flex w-full flex-col gap-2 sm:flex-row lg:max-w-xl"><Input aria-label="Staff invitation email" type="email" required value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} placeholder="staff@example.com" /><Button disabled={inviteBusy} className="shrink-0"><Mail size={16} /> {inviteBusy ? 'Sending…' : 'Send registration link'}</Button></form></div>{inviteMessage && <div className="mt-4 rounded-2xl border border-lime/20 bg-lime/10 px-3 py-3 text-sm text-lime">{inviteMessage}</div>}{inviteError && <div className="mt-4 rounded-2xl border border-red-300/20 bg-red-400/10 px-3 py-3 text-sm text-red-100">{inviteError}</div>}</Card><Card><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-black text-white">Staff</h2><p className="mt-1 text-sm text-slate-500">Manage staff access and current MC/AL balances.</p></div><Badge tone="blue">{users.filter((item) => item.role === 'staff').length} staff</Badge></div><div className="mt-5 overflow-x-auto"><table className="w-max whitespace-nowrap text-left text-sm"><thead className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-3 pr-[10px]">Name</th><th className="pb-3">MC balance</th><th className="pb-3">AL balance</th><th className="pb-3">Status</th><th className="pb-3 text-right">Actions</th></tr></thead><tbody className="divide-y divide-white/5">{users.map((person) => <tr key={person.id}><td className="py-4 pr-[10px]"><div className="font-bold text-white">{person.nickname}</div><div className="text-xs capitalize text-slate-500">{person.role}</div>{person.role === 'staff' && (employment[person.id]?.date_joined ? <div className="text-xs text-slate-500">Joined {formatDate(employment[person.id].date_joined)}</div> : <div className="text-xs text-ember">Date joined not set</div>)}{person.role === 'staff' && employment[person.id]?.date_left && <div className="text-xs text-ember">Left {formatDate(employment[person.id].date_left)}</div>}</td><td className="py-4">{person.role === 'staff' && <StaffBalanceCell person={person} type="MC" leaves={leaves} balances={balances} min={minimums[`${person.id}:MC`]} onBalanceSave={onBalanceSave} />}</td><td className="py-4">{person.role === 'staff' && <StaffBalanceCell person={person} type="AL" leaves={leaves} balances={balances} min={minimums[`${person.id}:AL`]} onBalanceSave={onBalanceSave} />}</td><td className="py-4"><Badge tone={person.is_active ? 'green' : 'red'}>{person.is_active ? 'Active' : 'Deactivated'}</Badge></td><td className="py-4 text-right"><div className="flex justify-end gap-2">{<Button variant="secondary" className="min-h-9" onClick={() => openEditor(person)}><Pencil size={14} /> Edit</Button>}{person.role === 'staff' && <Button variant={person.is_active ? 'danger' : 'secondary'} className="min-h-9" onClick={() => onToggle(person.id)}>{person.is_active ? 'Deactivate' : 'Activate'}</Button>}</div></td></tr>)}</tbody></table></div><p className="mt-4 text-xs text-slate-500">Baki dikira daripada had tahunan selepas cuti Approved. Ubah had di ruangan nombor dan tinggalkan field untuk simpan.</p></Card>{editor && <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4"><Card className="max-h-[90vh] w-full max-w-lg overflow-y-auto"><div className="flex items-start justify-between"><div><Badge tone="blue">Staff profile</Badge><h2 className="mt-3 text-xl font-black text-white">Edit staff details</h2><p className="mt-1 text-sm text-slate-500">Changes are saved directly to the profile.</p></div><button onClick={() => setEditor(null)} className="rounded-xl p-2 text-slate-500 hover:bg-white/5"><X size={18} /></button></div><form onSubmit={submitEditor} className="mt-5 grid gap-4"><Field label="Full name"><Input required value={editor.full_name} onChange={(e) => setEditor({ ...editor, full_name: e.target.value })} /></Field><Field label="Nickname"><Input required value={editor.nickname} onChange={(e) => setEditor({ ...editor, nickname: e.target.value })} /></Field><Field label="Login email" hint="The Auth email must be changed through account recovery; this field is locked here."><Input value={editor.email} readOnly className="cursor-not-allowed opacity-60" /></Field>{editor.role === 'staff' && <div className="grid gap-4 sm:grid-cols-2"><Field label="Date joined" hint="Sets the Employment Act minimum for AL and MC. Shared with payroll."><Input type="date" value={editor.date_joined} onChange={(e) => setEditor({ ...editor, date_joined: e.target.value })} /></Field><Field label="Date left" hint="Last day of work. AL for that year is pro-rated (s60E(1A))."><Input type="date" min={editor.date_joined || undefined} value={editor.date_left} onChange={(e) => setEditor({ ...editor, date_left: e.target.value })} /></Field></div>}{editor.role === 'staff' && <div className="grid gap-4 sm:grid-cols-2"><Field label={`AL taken before system (${yearLocal()})`} hint="Opening balance, counts as used."><Input type="number" min="0" value={editor.opening_AL} onChange={(e) => setEditor({ ...editor, opening_AL: e.target.value })} /></Field><Field label={`MC taken before system (${yearLocal()})`} hint="Opening balance, counts as used."><Input type="number" min="0" value={editor.opening_MC} onChange={(e) => setEditor({ ...editor, opening_MC: e.target.value })} /></Field></div>}{editor.role === 'staff' && <><Field label="New password for staff" hint="Optional. Leave blank to keep the current password."><Input type="password" minLength={6} value={editor.password} onChange={(e) => setEditor({ ...editor, password: e.target.value })} placeholder="Minimum 6 characters" /></Field><Field label="Confirm new password"><Input type="password" minLength={6} value={editor.confirm_password} onChange={(e) => setEditor({ ...editor, confirm_password: e.target.value })} /></Field></>}{error && <div className="rounded-2xl bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}<div className="flex gap-2"><Button type="button" variant="secondary" className="flex-1" onClick={() => setEditor(null)}>Cancel</Button><Button type="submit" className="flex-1" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</Button></div></form></Card></div>}</div>
 }
 
 function attendanceDateKey(value) {
@@ -602,8 +607,16 @@ function App() {
   const [leaves, setLeaves] = useState(() => readLocalData('leaves', seedLeaves()).map(normalizeLeaveType))
   const [users, setUsers] = useState(() => sortProfiles(readLocalData('users', demoUsers)))
   const [balances, setBalances] = useState(() => readLocalData('balances', seedBalances()).map(normalizeLeaveType))
-  const [minimums, setMinimums] = useState({}) // `${staff_id}:${type}` -> statutory minimum days this year
-  const [joinDates, setJoinDates] = useState({}) // staff_id -> date_joined (admin only)
+  // `${staff_id}:${type}` -> { min, entitled, left }: statutory minimum this year, and for staff
+  // leaving this year their pro-rated AL (s60E(1A)) plus the leaving date.
+  const [entitlements, setEntitlements] = useState({})
+  const minimums = useMemo(() => Object.fromEntries(Object.entries(entitlements).map(([key, value]) => [key, value.min])), [entitlements])
+  // AL for staff leaving this year is the pro-rated entitlement, not the full-year limit.
+  const effectiveBalances = useMemo(() => balances.map((row) => {
+    const entitled = Number(row.year) === yearLocal() ? entitlements[`${row.staff_id}:${row.type}`]?.entitled : null
+    return entitled == null ? row : { ...row, limit_days: entitled, full_limit: row.limit_days, left_on: entitlements[`${row.staff_id}:${row.type}`].left }
+  }), [balances, entitlements])
+  const [employment, setEmployment] = useState({}) // staff_id -> { date_joined, date_left } (admin only)
   const [, setHolidaysLoaded] = useState(0) // re-render once public holidays are loaded into lib/leave
   const [settings, setSettings] = useState(() => readLocalData('settings', defaultSettings))
   const [jobCards, setJobCards] = useState(() => readLocalData('jobCards', []))
@@ -701,16 +714,17 @@ function App() {
         supabase.from('settings').select('*').eq('id', 1).single(),
         supabase.from('leave_balances').select('*'),
         supabase.from('appointments').select('*').order('appointment_date', { ascending: true }).order('created_at', { ascending: false }),
-        supabase.rpc('leave_minimums', { p_year: year }),
-        user.role === 'admin' ? supabase.from('payroll_employees').select('staff_id, date_joined') : Promise.resolve({ data: null }),
+        supabase.rpc('leave_entitlements', { p_year: year }),
+        user.role === 'admin' ? supabase.from('payroll_employees').select('staff_id, date_joined, date_left') : Promise.resolve({ data: null }),
         supabase.from('payroll_public_holidays').select('holiday_date').eq('verified', true),
       ])
       if (cancelled) return
       // Sundays and these dates are not deducted from AL/MC. Set before the balances below render.
       if (holidaysResult.data) { setPublicHolidays(holidaysResult.data.map((row) => row.holiday_date)); setHolidaysLoaded((n) => n + 1) }
       else if (holidaysResult.error) console.warn('public holidays', holidaysResult.error.message)
-      if (minimumsResult.data) setMinimums(Object.fromEntries(minimumsResult.data.map((row) => [`${row.staff_id}:${row.type}`, row.min_days])))
-      if (joinResult.data) setJoinDates(Object.fromEntries(joinResult.data.map((row) => [row.staff_id, row.date_joined])))
+      if (minimumsResult.data) setEntitlements(entitlementMap(minimumsResult.data))
+      else if (minimumsResult.error) console.warn('leave_entitlements', minimumsResult.error.message)
+      if (joinResult.data) setEmployment(Object.fromEntries(joinResult.data.map((row) => [row.staff_id, { date_joined: row.date_joined, date_left: row.date_left }])))
       if (profileResult.data) setUsers(sortProfiles(profileResult.data))
       if (attendanceResult.data) setAttendance(attendanceResult.data.map((item) => ({ ...item, edited: item.edited_by_admin })))
       if (leaveResult.data) setLeaves(leaveResult.data.map((item) => ({ ...item, attachment_name: item.attachment_path, remark: item.admin_remark })))
@@ -820,7 +834,7 @@ function App() {
     if (!STAFF_LEAVE_TYPES.includes(form.type)) return { error: 'Staff can only apply for MC or AL.' }
     if (form.end_date < form.start_date) return { error: 'End date must be on or after the start date.' }
     if (hasActiveLeaveOverlap(leaves, user.id, form.start_date, form.end_date)) return { error: 'You already have a pending or approved leave request covering one or more of these dates.' }
-    const fitError = checkLeaveFits(leaves, balances, user.id, form.type, form.start_date, form.end_date)
+    const fitError = checkLeaveFits(leaves, effectiveBalances, user.id, form.type, form.start_date, form.end_date)
     if (fitError) return { error: fitError }
     let attachmentName = form.attachment?.name || ''
     if (isSupabaseConfigured && form.attachment) { const path = `${user.id}/${Date.now()}-${form.attachment.name}`; const { error } = await supabase.storage.from('leave-attachments').upload(path, form.attachment); if (error) return { error: error.message }; attachmentName = path }
@@ -839,7 +853,7 @@ function App() {
     if (form.status !== 'Rejected' && hasActiveLeaveOverlap(leaves, form.staff_id, form.start_date, form.end_date)) return { error: 'This staff member already has a pending or approved leave request covering one or more of these dates.' }
     if (!form.reason?.trim()) return { error: 'Reason is required.' }
     const status = form.type === 'UPL' ? 'Approved' : form.status
-    const fitError = status === 'Rejected' ? '' : checkLeaveFits(leaves, balances, form.staff_id, form.type, form.start_date, form.end_date)
+    const fitError = status === 'Rejected' ? '' : checkLeaveFits(leaves, effectiveBalances, form.staff_id, form.type, form.start_date, form.end_date)
     if (fitError) return { error: fitError }
     const item = { id: `leave-${Date.now()}`, staff_id: form.staff_id, type: form.type, start_date: form.start_date, end_date: form.end_date, reason: form.reason.trim(), status, remark: form.remark?.trim() || '', attachment_name: '' }
     if (isSupabaseConfigured) {
@@ -910,8 +924,8 @@ function App() {
       setUsers((prev) => prev.map((item) => item.id === details.id ? { ...item, full_name, nickname } : item))
     }
     if (target?.role === 'staff') {
-      const joinResult = await saveJoinDate(details.id, details.date_joined)
-      if (joinResult.error) return { error: `Join date: ${joinResult.error}` }
+      const datesResult = await saveEmploymentDates(details.id, { date_joined: details.date_joined, date_left: details.date_left })
+      if (datesResult.error) return { error: datesResult.error }
       for (const type of STAFF_LEAVE_TYPES) {
         const key = `opening_${type}`
         if (details[key] === undefined || details[key] === '') continue
@@ -945,19 +959,28 @@ function App() {
       row = { id: existing?.id || `bal-${Date.now()}`, staff_id: staffId, year, type, limit_days: 0, opening_used: 0, ...existing, ...clean }
     }
     setBalances((prev) => [...prev.filter((item) => !(item.staff_id === staffId && Number(item.year) === year && item.type === type)), row])
+    if (clean.limit_days !== undefined && entitlements[`${staffId}:${type}`]?.entitled != null) await reloadEntitlements() // pro-rata follows the limit
     return {}
   }
 
-  async function saveJoinDate(staffId, dateJoined) {
-    const date_joined = dateJoined || null
-    if ((joinDates[staffId] || null) === date_joined) return {}
+  async function reloadEntitlements() {
+    if (!isSupabaseConfigured) return
+    const { data } = await supabase.rpc('leave_entitlements', { p_year: yearLocal() })
+    if (data) setEntitlements(entitlementMap(data))
+  }
+
+  // Join / leaving dates live in payroll_employees (shared with the payroll system).
+  async function saveEmploymentDates(staffId, dates) {
+    const next = { date_joined: dates.date_joined || null, date_left: dates.date_left || null }
+    const current = employment[staffId] || {}
+    if ((current.date_joined || null) === next.date_joined && (current.date_left || null) === next.date_left) return {}
+    if (next.date_joined && next.date_left && next.date_left < next.date_joined) return { error: 'Date left cannot be before date joined.' }
     if (isSupabaseConfigured) {
-      const { error } = await supabase.from('payroll_employees').upsert({ staff_id: staffId, date_joined }, { onConflict: 'staff_id' })
+      const { error } = await supabase.from('payroll_employees').upsert({ staff_id: staffId, ...next }, { onConflict: 'staff_id' })
       if (error) return { error: error.message }
-      const { data } = await supabase.rpc('leave_minimums', { p_year: yearLocal() })
-      if (data) setMinimums(Object.fromEntries(data.map((row) => [`${row.staff_id}:${row.type}`, row.min_days])))
+      await reloadEntitlements()
     }
-    setJoinDates((prev) => ({ ...prev, [staffId]: date_joined }))
+    setEmployment((prev) => ({ ...prev, [staffId]: next }))
     return {}
   }
   async function saveSettings(value) {
@@ -1146,13 +1169,13 @@ function App() {
   if (!user) return inviteMode && isSupabaseConfigured ? <InviteSetupScreen onComplete={login} /> : <AuthScreen onLogin={login} />
   const titles = { dashboard: 'Today', appointments: 'Appointments', leave: 'My Leave', overview: 'Operations overview', people: 'Staff', attendance: 'Attendance', 'leave-admin': 'Leave Requests', settings: 'Workshop settings', account: 'Account', 'job-cards': 'Job Cards', 'vehicle-history': 'Vehicle History' }
   let page
-  if (active === 'dashboard') page = <StaffDashboard user={user} attendance={attendance} settings={settings} leaves={leaves} balances={balances} appointments={appointments} jobCards={jobCards} onClock={clock} notice={notice} setActive={setActive} />
+  if (active === 'dashboard') page = <StaffDashboard user={user} attendance={attendance} settings={settings} leaves={leaves} balances={effectiveBalances} appointments={appointments} jobCards={jobCards} onClock={clock} notice={notice} setActive={setActive} />
   if (active === 'appointments') page = <AppointmentsPage user={user} appointments={appointments} onSave={saveAppointment} onDelete={deleteAppointment} onMoveToJobCard={moveAppointmentToJobCard} />
-  if (active === 'leave') page = <LeavePage user={user} leaves={leaves} balances={balances} onSubmit={submitLeave} onCancel={cancelLeave} />
+  if (active === 'leave') page = <LeavePage user={user} leaves={leaves} balances={effectiveBalances} onSubmit={submitLeave} onCancel={cancelLeave} />
   if (active === 'overview') page = <AdminOverview users={users} attendance={attendance} leaves={leaves} appointments={appointments} setActive={setActive} />
-  if (active === 'people') page = <PeoplePage users={users} leaves={leaves} balances={balances} minimums={minimums} joinDates={joinDates} onToggle={toggleUser} onBalanceSave={saveBalance} onEdit={editUser} onInvite={inviteStaff} />
+  if (active === 'people') page = <PeoplePage users={users} leaves={leaves} balances={effectiveBalances} minimums={minimums} employment={employment} onToggle={toggleUser} onBalanceSave={saveBalance} onEdit={editUser} onInvite={inviteStaff} />
   if (active === 'attendance') page = <AttendancePage users={users} attendance={attendance} leaves={leaves} onSave={saveAttendance} onDelete={deleteAttendance} />
-  if (active === 'leave-admin') page = <LeaveAdminPage users={users} leaves={leaves} balances={balances} onDecision={decideLeave} onAdd={addLeaveForStaff} />
+  if (active === 'leave-admin') page = <LeaveAdminPage users={users} leaves={leaves} balances={effectiveBalances} onDecision={decideLeave} onAdd={addLeaveForStaff} />
   if (active === 'settings') page = <SettingsPage settings={settings} onSave={saveSettings} rejectedLeaveCount={leaves.filter((item) => item.status === 'Rejected').length} onDeleteRejectedLeaves={deleteRejectedLeaves} />
   if (active === 'account') page = <AccountPage user={user} onChangePassword={changeOwnPassword} />
   if (active === 'job-cards') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />

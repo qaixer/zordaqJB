@@ -92,7 +92,7 @@ export function getBalance(leaves, staffId, type, balances = [], year = yearLoca
     const taken = takenInYear(leaves, staffId, type, year)
     const used = opening + taken
     const remaining = Math.max(0, limit - used)
-    return { limit, opening, taken, used, remaining, carry: 0, carryYear: null, carryExpires: null, available: remaining, missing: !own }
+    return { limit, opening, taken, used, remaining, carry: 0, carryYear: null, carryExpires: null, available: remaining, missing: !own, fullLimit: limit, leftOn: null, over: Math.max(0, used - limit) }
   }
 
   // AL: walk forward from the staff member's first balance year so carry-over is exact.
@@ -110,7 +110,13 @@ export function getBalance(leaves, staffId, type, balances = [], year = yearLoca
     const used = opening + ownTaken
     const remaining = Math.max(0, limit - used)
     const carry = carryIn - fromCarry
-    result = { limit, opening, taken, used, remaining, carry, carryYear: y - 1, carryExpires: `${y}-12-31`, available: remaining + carry, missing: !row }
+    result = {
+      limit, opening, taken, used, remaining, carry, carryYear: y - 1, carryExpires: `${y}-12-31`, available: remaining + carry, missing: !row,
+      // Staff leaving this year: limit is the pro-rated AL (s60E(1A)); fullLimit is the full-year limit.
+      fullLimit: row?.full_limit != null ? Number(row.full_limit) : limit,
+      leftOn: row?.left_on || null,
+      over: Math.max(0, used - limit), // AL taken beyond the (pro-rated) entitlement
+    }
     carryIn = remaining
   }
   return result

@@ -110,6 +110,20 @@ test('checkLeaveFits checks each year separately', () => {
   assert.equal(checkLeaveFits([], [], S, 'UPL', '2026-01-01', '2026-01-05'), '')
 })
 
+test('leaving staff: pro-rated limit, full limit kept, over-use reported', () => {
+  // App passes the pro-rated AL as limit_days and keeps the full-year limit in full_limit.
+  const row = { ...bal(2026, 'AL', 5), full_limit: 16, left_on: '2026-05-15' }
+  const b = getBalance([leave('AL', '2026-02-02', '2026-02-12')], S, 'AL', [row], 2026) // 10 working days
+  assert.equal(b.limit, 5)
+  assert.equal(b.fullLimit, 16)
+  assert.equal(b.leftOn, '2026-05-15')
+  assert.equal(b.remaining, 0)
+  assert.equal(b.over, 5)
+  const unused = getBalance([leave('AL', '2026-02-02', '2026-02-03')], S, 'AL', [row], 2026)
+  assert.equal(unused.remaining, 3)
+  assert.equal(unused.over, 0)
+})
+
 test('missing balance row reports missing with zero limit', () => {
   const b = getBalance([], S, 'MC', [], 2026)
   assert.equal(b.missing, true)
