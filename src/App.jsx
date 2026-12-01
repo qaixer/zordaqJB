@@ -148,12 +148,39 @@ function AuthScreen({ onLogin }) {
   </main>
 }
 
+let inviteVerifyPromise = null
+
 function InviteSetupScreen({ onComplete }) {
   const [form, setForm] = useState({ full_name: '', nickname: '', password: '', confirm_password: '' })
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [linkState, setLinkState] = useState('checking') // checking | ready | invalid
+  const [linkError, setLinkError] = useState('')
+  useEffect(() => {
+    let done = false
+    const finish = (state, message = '') => { if (done) return; done = true; setLinkState(state); setLinkError(message) }
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+    const query = new URLSearchParams(window.location.search)
+    const urlError = hash.get('error_description') || query.get('error_description')
+    if (urlError) { finish('invalid', urlError.replace(/\+/g, ' ')); return undefined }
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => { if (session?.user) finish('ready') })
+    ;(async () => {
+      const tokenHash = query.get('token_hash')
+      if (tokenHash) {
+        inviteVerifyPromise ||= supabase.auth.verifyOtp({ token_hash: tokenHash, type: query.get('type') || 'invite' })
+        const { data, error: verifyError } = await inviteVerifyPromise
+        if (verifyError || !data.session) return finish('invalid', verifyError?.message || 'The invitation link could not be verified.')
+        return finish('ready')
+      }
+      const { data } = await supabase.auth.getSession()
+      if (data.session?.user) return finish('ready')
+      window.setTimeout(() => finish('invalid', 'This invitation link is missing, already used, or has expired.'), 4000)
+    })()
+    return () => { done = true; listener.subscription.unsubscribe() }
+  }, [])
   async function submit(event) {
     event.preventDefault(); setError('')
+    if (linkState !== 'ready') return setError('The invitation link is not verified yet.')
     if (form.password.length < 6) return setError('Password must be at least 6 characters.')
     if (form.password !== form.confirm_password) return setError('Passwords do not match.')
     if (!form.full_name.trim() || !form.nickname.trim()) return setError('Full name and nickname are required.')
@@ -168,7 +195,7 @@ function InviteSetupScreen({ onComplete }) {
     } catch (err) { setError(err.message || 'The invitation link could not be verified.') } finally { setBusy(false) }
   }
   const update = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }))
-  return <main className="grid min-h-screen place-items-center overflow-hidden bg-ink px-4 py-8 text-white"><div className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_15%_15%,rgba(124,156,255,.2),transparent_32%),radial-gradient(circle_at_85%_80%,rgba(185,239,112,.1),transparent_26%)]" /><div className="relative w-full max-w-lg rounded-[2rem] border border-white/10 bg-panel/90 p-6 shadow-2xl sm:p-10"><div className="mb-8"><Logo compact /><Badge tone="blue">STAFF INVITATION</Badge><h1 className="mt-4 text-3xl font-black">Complete your account.</h1><p className="mt-2 text-sm text-slate-400">Complete these details to start using Zordaq Motorsports JB.</p></div><form onSubmit={submit} className="grid gap-4"><Field label="Full name"><Input required value={form.full_name} onChange={update('full_name')} placeholder="Example: Aiman Hakimi" /></Field><Field label="Nickname"><Input required value={form.nickname} onChange={update('nickname')} placeholder="Example: Aiman" /></Field><Field label="Password"><Input required type="password" minLength={6} value={form.password} onChange={update('password')} placeholder="Minimum 6 characters" /></Field><Field label="Confirm password"><Input required type="password" minLength={6} value={form.confirm_password} onChange={update('confirm_password')} placeholder="Enter your password again" /></Field>{error && <div className="rounded-2xl border border-red-300/20 bg-red-400/10 px-3 py-3 text-sm text-red-100"><AlertCircle className="mr-2 inline" size={15} />{error}</div>}<Button disabled={busy} className="mt-2 w-full">{busy ? 'Setting up account…' : 'Activate account'} <ArrowRight size={17} /></Button></form></div></main>
+  return <main className="grid min-h-screen place-items-center overflow-hidden bg-ink px-4 py-8 text-white"><div className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_15%_15%,rgba(124,156,255,.2),transparent_32%),radial-gradient(circle_at_85%_80%,rgba(185,239,112,.1),transparent_26%)]" /><div className="relative w-full max-w-lg rounded-[2rem] border border-white/10 bg-panel/90 p-6 shadow-2xl sm:p-10"><div className="mb-8"><Logo compact /><Badge tone="blue">STAFF INVITATION</Badge><h1 className="mt-4 text-3xl font-black">Complete your account.</h1><p className="mt-2 text-sm text-slate-400">Complete these details to start using Zordaq Motorsports JB.</p></div>{linkState === 'checking' && <div className="rounded-2xl border border-electric/20 bg-electric/10 px-3 py-4 text-sm text-slate-300">Verifying your invitation link…</div>}{linkState === 'invalid' && <div className="grid gap-4"><div className="rounded-2xl border border-red-300/20 bg-red-400/10 px-3 py-3 text-sm text-red-100"><AlertCircle className="mr-2 inline" size={15} />{linkError}</div><p className="text-sm text-slate-400">Ask the admin to send a new registration link, then open the newest email.</p><Button type="button" variant="secondary" className="w-full" onClick={() => { window.location.href = window.location.pathname }}>Back to sign in</Button></div>}{linkState === 'ready' && <form onSubmit={submit} className="grid gap-4"><Field label="Full name"><Input required value={form.full_name} onChange={update('full_name')} placeholder="Example: Aiman Hakimi" /></Field><Field label="Nickname"><Input required value={form.nickname} onChange={update('nickname')} placeholder="Example: Aiman" /></Field><Field label="Password"><Input required type="password" minLength={6} value={form.password} onChange={update('password')} placeholder="Minimum 6 characters" /></Field><Field label="Confirm password"><Input required type="password" minLength={6} value={form.confirm_password} onChange={update('confirm_password')} placeholder="Enter your password again" /></Field>{error && <div className="rounded-2xl border border-red-300/20 bg-red-400/10 px-3 py-3 text-sm text-red-100"><AlertCircle className="mr-2 inline" size={15} />{error}</div>}<Button disabled={busy} className="mt-2 w-full">{busy ? 'Setting up account…' : 'Activate account'} <ArrowRight size={17} /></Button></form>}</div></main>
 }
 
 function Sidebar({ user, active, setActive, onSignOut, open, setOpen }) {
