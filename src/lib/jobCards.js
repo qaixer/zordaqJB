@@ -4,12 +4,17 @@ export function normalizePlateNo(value = '') {
   return String(value).toUpperCase().replace(/[^A-Z0-9]/g, '')
 }
 
-// "012-345 6789" / "+6012..." / "6012..." -> "60123456789" untuk link wa.me
+// Nombor pelanggan -> format antarabangsa untuk link wa.me.
+// Malaysia: "012-345 6789" / "12-345 6789" / "+60 12..." -> "60123456789"
+// Singapura: "9123 4567" (8 digit, mula 3/6/8/9) / "+65 9123 4567" -> "6591234567"
+// "00..." (kod dail antarabangsa) dibuang. Nombor lain dibiarkan seperti ditaip.
 export function whatsappNumber(value = '') {
-  const digits = String(value).replace(/\D/g, '')
+  let digits = String(value).replace(/\D/g, '')
+  if (digits.startsWith('00')) digits = digits.slice(2)
   if (!digits) return ''
-  if (digits.startsWith('60')) return digits
-  if (digits.startsWith('0')) return `6${digits}`
+  if (/^[3689]\d{7}$/.test(digits)) return `65${digits}`
+  if (/^0\d{8,10}$/.test(digits)) return `6${digits}`
+  if (/^1\d{8,9}$/.test(digits)) return `60${digits}`
   return digits
 }
 
