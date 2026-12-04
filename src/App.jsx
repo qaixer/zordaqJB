@@ -1056,7 +1056,9 @@ function App() {
       customer_complaint: appointment.job_description,
       check_in_date: appointment.appointment_date,
       status: 'Baru',
-      notes: [`Customer: ${appointment.customer_name}`, appointment.customer_phone ? `Phone: ${appointment.customer_phone}` : ''].filter(Boolean).join('\n'),
+      customer_name: appointment.customer_name || '',
+      customer_phone: appointment.customer_phone || '',
+      notes: '',
       assigned_staff: user.id,
       job_items: [{ description: appointment.job_description, is_done: false }],
       job_parts: [],
@@ -1105,7 +1107,7 @@ function App() {
       const vehicleResult = await supabase.from('vehicles').upsert({ plate_no: plate, car_model: form.car_model || '' }).select().single()
       if (vehicleResult.error) throw vehicleResult.error
       vehicle = vehicleResult.data
-      const payload = { plate_no: plate, customer_complaint: form.customer_complaint.trim(), check_in_date: form.check_in_date, status: form.status, notes: form.notes || null, assigned_staff: form.assigned_staff || null }
+      const payload = { plate_no: plate, customer_complaint: form.customer_complaint.trim(), customer_name: form.customer_name?.trim() || null, customer_phone: form.customer_phone?.trim() || null, check_in_date: form.check_in_date, status: form.status, notes: form.notes || null, assigned_staff: form.assigned_staff || null }
       const jobResult = form.id
         ? await supabase.from('job_cards').update(payload).eq('id', form.id).select().single()
         : await supabase.from('job_cards').insert({ ...payload, created_by: user.id }).select().single()

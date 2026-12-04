@@ -4,10 +4,21 @@ export function normalizePlateNo(value = '') {
   return String(value).toUpperCase().replace(/[^A-Z0-9]/g, '')
 }
 
+// "012-345 6789" / "+6012..." / "6012..." -> "60123456789" untuk link wa.me
+export function whatsappNumber(value = '') {
+  const digits = String(value).replace(/\D/g, '')
+  if (!digits) return ''
+  if (digits.startsWith('60')) return digits
+  if (digits.startsWith('0')) return `6${digits}`
+  return digits
+}
+
 export function newJobCardDraft(staffId = '') {
   return {
     plate_no: '',
     car_model: '',
+    customer_name: '',
+    customer_phone: '',
     customer_complaint: '',
     check_in_date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()),
     status: 'Baru',
@@ -38,4 +49,3 @@ export function compressImage(file, maxSize = 1600) {
     image.src = url
   })
 }
-
