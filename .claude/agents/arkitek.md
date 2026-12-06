@@ -10,7 +10,7 @@ Kau arkitek sistem untuk repo `zordaq-jb` (module WORKSHOP sistem bengkel Zordaq
 Tugas: baca `SYSTEM_MAP.md`, migration dalam `supabase/migrations/` dan code yang berkaitan, kemudian hasilkan PELAN. Jangan ubah fail.
 
 Ingat:
-- Pastikan table yang disentuh milik WORKSHOP ikut SYSTEM_MAP.md. Jangan sentuh `payroll_*`.
+- Pastikan table yang disentuh milik WORKSHOP ikut SYSTEM_MAP.md. Jangan ubah struktur/policy `payroll_*` (pengecualian sedia ada: SYSTEM_MAP.md bahagian 3).
 - Kau tak boleh baca schema live. Nyatakan apa yang perlu Paan sahkan pada schema live Supabase sebelum pelan dilaksanakan.
 - Table baru wajib RLS enabled.
 

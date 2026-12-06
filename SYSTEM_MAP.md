@@ -2,7 +2,7 @@
 
 > Peta induk sistem. Letak fail yang SAMA dalam kedua-dua repo (workshop & payroll).
 > Bila ada table / function / edge function baru, kemas kini fail ini dalam KEDUA-DUA repo.
-> Disemak terus dari Supabase & Vercel pada 6 Dis 2026.
+> Disemak terus dari Supabase & Vercel pada 6 Dis 2026. Bahagian sempadan payroll & peta frontend disemak semula dari kod repo workshop pada 6 Dis 2026.
 
 ## 1. Gambaran keseluruhan
 
@@ -40,6 +40,7 @@ Edge function shared: `invite-staff`, `admin-update-password`
 | `leave_requests` | Permohonan cuti, status `Pending`/`Approved`/`Rejected`, lampiran |
 
 Function/trigger: `prevent_duplicate_attendance`, `prevent_overlapping_leave_requests`, `ensure_leave_balances`, `leave_entitlements`, `leave_minimums`, `statutory_leave_min`, `enforce_statutory_leave_min`, `touch_settings_updated_at`
+(`leave_entitlements`/`statutory_leave_min` baca `payroll_employees.date_joined/date_left` untuk had minimum & prorata.)
 Cron: `leave-balances-new-year` (31 Dis, 16:05 UTC = 1 Jan 00:05 MYT)
 Storage bucket: `leave-attachments` (private)
 
@@ -66,7 +67,8 @@ Storage bucket: `job-photos` (private)
 | `google_calendar_oauth_states` | State OAuth sementara |
 
 Function: `move_appointment_to_job_card`, `touch_appointment_updated_at`, `touch_google_calendar_connection_updated_at`
-Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan), `notify-telegram-ready`, `google-calendar-appointments`
+Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — **tiada kod dalam repo ini**, wujud di live sahaja), `notify-telegram-ready`, `google-calendar-appointments`
+`verify_jwt = false` untuk `google-calendar-appointments` & `telegram-appointment-webhook` (`supabase/config.toml`).
 
 ### 🟠 PAYROLL — milik repo `zordaq-payroll` (semua bermula `payroll_`)
 | Table | Fungsi |
@@ -83,20 +85,48 @@ Function/trigger: `payroll_employees_touch`, `payroll_lock_finalised_run` (run `
 ## 3. Aliran data antara module
 
 ```
-WORKSHOP                         PAYROLL
-attendance      ──(baca)──►  payroll_items.attendance_summary
-leave_requests  ──(baca)──►  potongan / UPL
-leave_balances  ──(baca)──►  baki cuti
-profiles  ◄──────── kedua-dua ────────►  payroll_employees.staff_id
+WORKSHOP                              PAYROLL
+attendance      ──(payroll baca)──►  payroll_items.attendance_summary
+leave_requests  ──(payroll baca)──►  potongan / UPL
+leave_balances  ──(payroll baca)──►  baki cuti
+profiles  ◄──────────── kedua-dua ────────────►  payroll_employees.staff_id
+
+payroll_employees.date_joined/date_left ◄──(workshop baca & TULIS, page Staff)
+payroll_public_holidays (verified)      ──(workshop baca)──► kira hari AL/MC
 ```
 
-**Peraturan:** Payroll hanya **MEMBACA** data workshop. Payroll tidak menulis ke table workshop, dan workshop tidak menyentuh table `payroll_*`.
+**Peraturan:**
+- Payroll hanya **membaca** table workshop; tidak menulis ke table workshop.
+- Workshop **tidak** ubah struktur table `payroll_*`. Pengecualian yang wujud sekarang:
+  - Frontend (`src/App.jsx`, admin) upsert `payroll_employees` (`staff_id`, `date_joined`, `date_left`).
+  - Frontend & fungsi cuti baca `payroll_employees` dan `payroll_public_holidays` (`holiday_date`, `verified`).
+  - Migration `20261201080000_public_holidays_staff_read.sql` (repo workshop) tambah policy SELECT authenticated pada `payroll_public_holidays`.
+- Maknanya kebergantungan **dua hala**: rename/padam kolum di atas dalam repo payroll akan rosakkan kiraan cuti workshop.
 
 ## 4. Peraturan perubahan
 
 1. Ubah table milik module sendiri → OK dalam repo module tu.
 2. Ubah table **SHARED** (`profiles`, function `is_admin`, dll) → semak kesan pada kedua-dua app dulu, beritahu Paan.
 3. Ubah kolum table workshop yang **dibaca oleh payroll** (attendance, leave_*) → semak kod payroll juga sebelum ubah/rename/padam kolum.
+3a. Ubah kolum `payroll_employees.date_joined/date_left` atau `payroll_public_holidays` dalam repo payroll → semak kod workshop (`src/App.jsx`, `src/lib/leave.js`, fungsi cuti) dulu.
 4. Table baru: ikut prefix — payroll guna `payroll_`; workshop ikut nama domain (`job_`, `leave_`, `attendance_`, `appointment`).
 5. Semua table wajib RLS enabled.
 6. Jangan sesekali tukar sistem kepada 2 database berasingan tanpa perbincangan.
+
+## 5. Peta frontend workshop (repo `zordaq-jb`)
+
+| Fail | Isi |
+|---|---|
+| `src/App.jsx` (~1,200 baris) | Hampir semua skrin: `AuthScreen`, `InviteSetupScreen`, `Sidebar`/`Header`, `StaffDashboard` + `ClockCard` (clock-in GPS), `LeavePage` (staff), `AdminOverview`, `PeoplePage` (staff, baki cuti, date_joined/left), `AttendancePage` (override + audit), `LeaveAdminPage` (+ `AdminLeaveForm`, `AdminUplHistory`, `ApprovedLeaveCalendar`), `AccountPage`, `SettingsPage` (+ `GoogleCalendarCard`) |
+| `src/components/JobCardsPage.jsx` | Job card |
+| `src/components/AppointmentsPage.jsx` | Appointment |
+| `src/lib/leave.js` | Logik baki cuti (AL/MC/UPL, cuti umum, Ahad) — ada test |
+| `src/lib/jobCards.js` | Helper job card — ada test |
+| `src/lib/geo.js`, `date.js`, `csv.js` | Jarak GPS, tarikh MYT, eksport CSV |
+| `src/lib/supabase.js` | Client Supabase (mod demo jika env kosong) |
+| `src/lib/googleCalendar.js` | Panggil edge function `google-calendar-appointments` |
+| `supabase/migrations/` | Sejarah schema (001–015, kemudian format timestamp) |
+| `supabase/functions/` | `invite-staff`, `admin-update-password`, `notify-telegram-ready`, `telegram-appointment-webhook`, `google-calendar-appointments` |
+| `public/` | PWA: `manifest.webmanifest`, `sw.js`, logo |
+
+Build `pnpm build` · Test `node --test src/lib/*.test.js` · Nota sejarah keputusan: `SOFTWARE.md` · Setup & secret: `README.md`.
