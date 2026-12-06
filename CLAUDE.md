@@ -36,3 +36,14 @@ Hati-hati (SHARED / dibaca oleh payroll):
 - Semua table baru wajib RLS enabled.
 - Bila tambah/ubah table, function atau edge function → kemas kini `SYSTEM_MAP.md` (dan ingatkan Paan salin ke repo payroll).
 - Bahasa UI: Bahasa Melayu.
+
+## Subagent & model (jimat token)
+Setup dalam `.claude/`: model utama Sonnet + advisor Opus (`.claude/settings.json`). Serahkan kerja kepada subagent dalam `.claude/agents/` ikut jenis:
+- Cari fail / faham struktur projek → `pencari-code` (Haiku). Guna ini dulu sebelum baca banyak fail sendiri.
+- Error, build log Vercel, log Supabase, stack trace panjang → `pembaca-log` (Haiku).
+- Reka table/migration/RLS/module baru, atau bug degil selepas 2 cubaan → `arkitek` (Opus), kemudian laksanakan pelan langkah demi langkah.
+- Apa-apa perubahan yang sentuh `attendance`, `leave_requests`, `leave_balances`, `profiles` atau komponen SHARED → `penyemak-kesan-payroll` (Opus) WAJIB semak sebelum dianggap siap.
+- Kerja coding yang skop jelas dan tak perlu konteks perbualan → buat sendiri atau serah kepada `tukang-code` (Sonnet).
+- Jangan serahkan kerja yang sangat kecil (ubah 1–2 baris) kepada subagent; buat terus, lebih jimat.
+
+`git push`, `supabase db push`/`functions deploy`/`secrets set` dan `vercel` deploy/env disekat dalam `.claude/settings.json` (`permissions.deny`) untuk model utama dan semua subagent. Paan jalankan sendiri bila perlu.

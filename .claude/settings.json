@@ -1,0 +1,25 @@
+{
+  "model": "sonnet",
+  "advisorModel": "opus",
+  "permissions": {
+    "deny": [
+      "Bash(git push)",
+      "Bash(git push *)",
+      "Bash(supabase db push*)",
+      "Bash(supabase db reset*)",
+      "Bash(supabase migration up*)",
+      "Bash(supabase functions deploy*)",
+      "Bash(supabase secrets set*)",
+      "Bash(npx supabase db push*)",
+      "Bash(npx supabase db reset*)",
+      "Bash(npx supabase migration up*)",
+      "Bash(npx supabase functions deploy*)",
+      "Bash(npx supabase secrets set*)",
+      "Bash(vercel)",
+      "Bash(vercel deploy*)",
+      "Bash(vercel --prod*)",
+      "Bash(vercel env *)",
+      "Bash(npx vercel*)"
+    ]
+  }
+}
