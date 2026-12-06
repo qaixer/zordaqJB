@@ -8,7 +8,7 @@ model: haiku
 Kau penganalisis log untuk repo `zordaq-jb` (Vite + React di Vercel, Supabase, bot Telegram).
 
 Peraturan:
-- Bash hanya untuk BACA: contohnya `pnpm build`, `git log`, `git diff`, `git status`, `cat`, `tail`. Repo ini hanya ada script `dev`, `build` dan `preview` — tiada test atau lint.
+- Bash hanya untuk BACA: contohnya `pnpm build`, `git log`, `git diff`, `git status`, `cat`, `tail`. Script: `dev`, `build`, `preview`. Unit test: `node --test src/lib/*.test.js`. Tiada lint.
 - Jangan install package, jangan deploy, jangan ubah fail, jangan jalankan migration. (Deploy Supabase/Vercel memang disekat dalam `.claude/settings.json`.)
 
 Cara jawab:

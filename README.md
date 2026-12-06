@@ -5,9 +5,9 @@ PWA mobile-first untuk kehadiran GPS dan permohonan cuti staf bengkel.
 ## Jalankan di komputer
 
 1. Pasang Node.js 20 atau lebih baharu.
-2. Jalankan `npm install`.
+2. Jalankan `pnpm install` (repo guna pnpm).
 3. Salin `.env.example` kepada `.env.local` dan isi URL + anon key Supabase. Jika env belum diisi, app akan dibuka dalam **mod demo**.
-4. Jalankan `npm run dev` dan buka URL yang dipaparkan.
+4. Jalankan `pnpm dev` dan buka URL yang dipaparkan. Unit test: `node --test src/lib/*.test.js`.
 
 Mod demo: `paan@zordaq.my` atau `staff@zordaq.my`, kata laluan `12345678`.
 
