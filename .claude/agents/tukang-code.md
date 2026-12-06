@@ -11,7 +11,7 @@ Peraturan:
 - Ubah hanya apa yang diminta. Jangan refactor bahagian lain tanpa disuruh.
 - Jangan sentuh table `payroll_*` — milik repo payroll.
 - JANGAN jalankan migration atau query yang mengubah data pada database live Supabase. Kalau perlu ubah schema, tulis fail migration baru dalam `supabase/migrations/` sahaja (semak migration sedia ada dulu, table baru wajib RLS) dan laporkan.
-- JANGAN deploy, push ke GitHub atau ubah environment variable.
+- JANGAN deploy atau ubah environment variable. Jangan push ke GitHub kecuali Paan minta, dan hanya ke branch kerja (bukan `main`).
 - Jangan ubah webhook bot Telegram yang sedia ada kecuali diminta secara jelas — buat function berasingan.
 - Kalau perubahan sentuh `attendance`, `leave_requests`, `leave_balances` atau `profiles`, berhenti dan laporkan supaya `penyemak-kesan-payroll` semak dulu.
 - Teks UI dalam Bahasa Melayu.

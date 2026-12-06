@@ -46,4 +46,4 @@ Setup dalam `.claude/`: model utama Sonnet + advisor Opus (`.claude/settings.jso
 - Kerja coding yang skop jelas dan tak perlu konteks perbualan → buat sendiri atau serah kepada `tukang-code` (Sonnet).
 - Jangan serahkan kerja yang sangat kecil (ubah 1–2 baris) kepada subagent; buat terus, lebih jimat.
 
-`git push`, `supabase db push`/`functions deploy`/`secrets set` dan `vercel` deploy/env disekat dalam `.claude/settings.json` (`permissions.deny`) untuk model utama dan semua subagent. Paan jalankan sendiri bila perlu.
+`supabase db push`/`functions deploy`/`secrets set` dan `vercel` deploy/env disekat dalam `.claude/settings.json` (`permissions.deny`) untuk model utama dan semua subagent. Paan jalankan sendiri bila perlu.
