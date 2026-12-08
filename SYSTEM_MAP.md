@@ -4,7 +4,7 @@
 > Bila ada table / function / edge function baru, kemas kini fail ini dalam KEDUA-DUA repo.
 > Disemak terus dari Supabase & Vercel pada 6 Dis 2026. Bahagian sempadan payroll & peta frontend disemak semula dari kod repo workshop pada 6 Dis 2026.
 > 8 Dis 2026: tambah `car_models`, `vehicle_model_audit` dan `vehicles.car_model_id` (migration `20261208090000_car_models.sql`, sudah di live). `20261208100000_car_models_trim_variant.sql` buang nama model yang berulang dalam variant. `20261208120000_seed_perodua_models.sql` seed 29 model/generasi Perodua. `20261208110000_car_models_admin_delete.sql` benarkan admin padam model yang sedang digunakan (kereta jadi NULL, audit simpan id lama sebagai NULL).
-> 8 Dis 2026: tambah `job_cards.mileage_km` dan table `service_schedule_items` (jadual servis ikut mileage, data ProCare tanpa harga) — migration `20261208130000_service_schedule.sql`, **belum di live**.
+> 8 Dis 2026: tambah `job_cards.mileage_km` dan table `service_schedule_items` (jadual servis ikut mileage, data ProCare tanpa harga) — migration `20261208130000_service_schedule.sql`, sudah di live. Tab Edit jadual servis (tiada perubahan schema).
 
 ## 1. Gambaran keseluruhan
 
@@ -131,7 +131,8 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/components/CarModelsPage.jsx` | Menu "Car Model" (admin sahaja): tambah, edit, nyahaktif, padam `car_models` |
 | `src/lib/serviceSchedule.js` | Parse CSV jadual servis, padan model, checkpoint terdekat ikut mileage (lebih 200k = kitaran diulang, ditanda anggaran) — ada test |
 | `src/components/ServiceSuggestions.jsx` | Kad "Suggested service" dalam job card (editor + detail), butang tambah ke work items |
-| `src/components/ServiceSchedulePage.jsx` | Menu "Service Schedule" (admin sahaja): import CSV jadual servis |
+| `src/components/ServiceSchedulePage.jsx` | Menu "Service Schedule" (admin sahaja): tab Edit + tab Import CSV |
+| `src/components/ServiceScheduleEditor.jsx` | Tab Edit gaya ProCare: Brand → Model → Variant → Mileage, tambah/edit/susun/padam item, tambah/padam mileage |
 | `src/components/CarModelPicker.jsx`, `ConfirmDialog.jsx` | Dropdown "Model kereta (disahkan)" + tambah model baru; dialog pengesahan dalam app |
 | `src/lib/geo.js`, `date.js`, `csv.js` | Jarak GPS, tarikh MYT, eksport CSV |
 | `src/lib/supabase.js` | Client Supabase (mod demo jika env kosong) |
