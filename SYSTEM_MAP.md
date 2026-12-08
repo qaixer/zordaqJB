@@ -4,7 +4,7 @@
 > Bila ada table / function / edge function baru, kemas kini fail ini dalam KEDUA-DUA repo.
 > Disemak terus dari Supabase & Vercel pada 6 Dis 2026. Bahagian sempadan payroll & peta frontend disemak semula dari kod repo workshop pada 6 Dis 2026.
 > 8 Dis 2026: tambah `car_models`, `vehicle_model_audit` dan `vehicles.car_model_id` (migration `20261208090000_car_models.sql`, sudah di live). `20261208100000_car_models_trim_variant.sql` buang nama model yang berulang dalam variant. `20261208120000_seed_perodua_models.sql` seed 29 model/generasi Perodua. `20261208110000_car_models_admin_delete.sql` benarkan admin padam model yang sedang digunakan (kereta jadi NULL, audit simpan id lama sebagai NULL).
-> 8 Dis 2026: tambah `job_cards.mileage_km` dan table `service_schedule_items` (jadual servis ikut mileage, data ProCare tanpa harga) — migration `20261208130000_service_schedule.sql`, sudah di live. Tab Edit jadual servis (tiada perubahan schema).
+> 8 Dis 2026: tambah `job_cards.mileage_km` dan table `service_schedule_items` (jadual servis ikut mileage, data ProCare tanpa harga) — migration `20261208130000_service_schedule.sql`, sudah di live. Tab Edit jadual servis. `20261208140000_service_schedule_staff_edit.sql` (belum di live): staff boleh edit + `service_schedule_audit`.
 
 ## 1. Gambaran keseluruhan
 
@@ -53,14 +53,15 @@ Storage bucket: `leave-attachments` (private)
 | `car_models` | Rujukan model kereta disahkan: brand, model, variant, notes, is_active, sort_order. Unique ikut `lower(trim(...))`. Staff boleh baca & tambah; ubah/padam admin sahaja. Seed variant Proton (ProCare) |
 | `vehicle_model_audit` | Log tukar `vehicles.car_model_id` (old/new, changed_by). Ditulis oleh trigger sahaja |
 | `job_cards` | Job utama: plate_no, aduan, status (`Baru` → `Diagnos` → `Tunggu Parts` → `Sedang Repair` → `Siap` → `Collected`), customer, assigned_staff, `mileage_km` (odometer masa masuk, pilihan) |
-| `service_schedule_items` | Jadual servis ikut mileage per `car_models`: mileage_km, months, item, sort_order, source. Tiada harga. Unique (car_model_id, mileage_km, lower(item)). Staff baca; tambah/ubah/padam admin sahaja (import CSV) |
+| `service_schedule_items` | Jadual servis ikut mileage per `car_models`: mileage_km, months, item, sort_order, source. Tiada harga. Unique (car_model_id, mileage_km, lower(item)). Semua pengguna log masuk boleh baca/tambah/ubah/padam (tab Edit); import CSV di frontend admin sahaja |
+| `service_schedule_audit` | Log tambah/ubah/padam `service_schedule_items` (old/new jsonb, changed_by). Ditulis oleh trigger sahaja; admin baca |
 | `job_items` | Senarai kerja per job (is_done) |
 | `job_parts` | Parts per job (name, qty) |
 | `job_photos` | Gambar job (bucket `job-photos`) |
 | `job_status_history` | Sejarah tukar status |
 | `job_card_audit_log` | Audit semua perubahan job card |
 
-Function/trigger: `normalize_plate_no`, `normalise_vehicle_plate`, `normalise_job_card_plate`, `record_job_card_audit`, `record_job_status_change`, `prevent_staff_job_card_edit`, `vehicles_car_model_stamp` (BEFORE, set `car_model_set_by/at`), `vehicles_car_model_audit` (AFTER, tulis `vehicle_model_audit`), RPC `find_or_create_car_model(brand, model, variant)`
+Function/trigger: `normalize_plate_no`, `normalise_vehicle_plate`, `normalise_job_card_plate`, `record_job_card_audit`, `record_job_status_change`, `prevent_staff_job_card_edit`, `vehicles_car_model_stamp` (BEFORE, set `car_model_set_by/at`), `vehicles_car_model_audit` (AFTER, tulis `vehicle_model_audit`), `service_schedule_items_audit` (AFTER, tulis `service_schedule_audit`), RPC `find_or_create_car_model(brand, model, variant)`
 Storage bucket: `job-photos` (private)
 
 **Appointment & integrasi**
@@ -131,7 +132,7 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/components/CarModelsPage.jsx` | Menu "Car Model" (admin sahaja): tambah, edit, nyahaktif, padam `car_models` |
 | `src/lib/serviceSchedule.js` | Parse CSV jadual servis, padan model, checkpoint terdekat ikut mileage (lebih 200k = kitaran diulang, ditanda anggaran) — ada test |
 | `src/components/ServiceSuggestions.jsx` | Kad "Suggested service" dalam job card (editor + detail), butang tambah ke work items |
-| `src/components/ServiceSchedulePage.jsx` | Menu "Service Schedule" (admin sahaja): tab Edit + tab Import CSV |
+| `src/components/ServiceSchedulePage.jsx` | Menu "Service Schedule": admin = tab Edit + Import CSV, staff = Edit sahaja |
 | `src/components/ServiceScheduleEditor.jsx` | Tab Edit gaya ProCare: Brand → Model → Variant → Mileage, tambah/edit/susun/padam item, tambah/padam mileage |
 | `src/components/CarModelPicker.jsx`, `ConfirmDialog.jsx` | Dropdown "Model kereta (disahkan)" + tambah model baru; dialog pengesahan dalam app |
 | `src/lib/geo.js`, `date.js`, `csv.js` | Jarak GPS, tarikh MYT, eksport CSV |

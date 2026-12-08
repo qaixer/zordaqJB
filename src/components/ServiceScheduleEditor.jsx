@@ -20,7 +20,7 @@ function friendlyError(error) {
 }
 
 // Tab Edit: susun atur ikut ProCare (Model → Variant → Mileage → senarai item).
-// Admin sahaja (RLS service_schedule_items: tambah/ubah/padam is_admin()).
+// Admin & staff (RLS: semua pengguna log masuk; perubahan direkod dalam service_schedule_audit).
 export default function ServiceScheduleEditor({ carModels = [] }) {
   const brands = useMemo(() => [...new Set(carModels.map((m) => m.brand).filter(Boolean))].sort(), [carModels])
   const [brand, setBrand] = useState(() => (brands.includes('Proton') ? 'Proton' : brands[0] || ''))
