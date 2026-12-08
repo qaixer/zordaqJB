@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { canonicalBrand, carModelFullName, carModelKey, carModelName, findVehicle, groupCarModels, modelMismatch, vehicleModelLabel } from './carModels.js'
+import { stripModelFromVariant, canonicalBrand, carModelFullName, carModelKey, carModelName, findVehicle, groupCarModels, modelMismatch, vehicleModelLabel } from './carModels.js'
 
 const models = [
   { id: 'x70-15', brand: 'Proton', model: 'X70', variant: '1.5 TGDi 2WD', is_active: true },
@@ -66,4 +66,12 @@ test('mismatch warning only when customer text names a different model', () => {
   assert.equal(modelMismatch('Myvi', x70), true)
   assert.equal(modelMismatch('X50', models[3]), false)
   assert.equal(modelMismatch('saga blm', models[2]), false)
+})
+
+test('variant that repeats the model name is shown once', () => {
+  assert.equal(carModelName({ model: 'EXORA', variant: 'EXORA CVT' }), 'EXORA CVT')
+  assert.equal(carModelName({ model: 'Saga', variant: 'SAGA AT' }), 'Saga AT')
+  assert.equal(carModelName({ model: 'Civic', variant: '' }), 'Civic')
+  assert.equal(stripModelFromVariant('X70', '1.5 TGDi 2WD'), '1.5 TGDi 2WD')
+  assert.equal(stripModelFromVariant('Myvi', 'Myvi 1.5'), '1.5')
 })
