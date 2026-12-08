@@ -3,9 +3,17 @@ import { normalizePlateNo } from './jobCards.js'
 // Model kereta disahkan (table car_models). vehicles.car_model_id hanya diset oleh staff
 // dari skrin job card. Teks vehicles.car_model / appointments.car_model = apa customer taip.
 
+// Buang nama model yang diulang di depan variant ("EXORA" + "EXORA CVT" -> "CVT").
+export function stripModelFromVariant(model, variant) {
+  const m = String(model || '').trim()
+  const v = String(variant || '').trim()
+  if (m && v.toLowerCase().startsWith(`${m.toLowerCase()} `)) return v.slice(m.length).trim()
+  return v
+}
+
 export function carModelName(carModel) {
   if (!carModel) return ''
-  return [carModel.model, carModel.variant].map((part) => String(part || '').trim()).filter(Boolean).join(' ')
+  return [String(carModel.model || '').trim(), stripModelFromVariant(carModel.model, carModel.variant)].filter(Boolean).join(' ')
 }
 
 export function carModelFullName(carModel) {

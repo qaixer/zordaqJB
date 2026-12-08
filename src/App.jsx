@@ -11,7 +11,7 @@ import { googleCalendarAction } from './lib/googleCalendar'
 import JobCardsPage from './components/JobCardsPage'
 import AppointmentsPage from './components/AppointmentsPage'
 import { compressImage, normalizePlateNo } from './lib/jobCards'
-import { canonicalBrand, carModelKey } from './lib/carModels'
+import { canonicalBrand, carModelKey, stripModelFromVariant } from './lib/carModels'
 import { checkLeaveFits, dateDays, getBalance, leaveDays, leaveDaysByYear, setPublicHolidays } from './lib/leave'
 
 const defaultSettings = { workshop_lat: 1.4927, workshop_lng: 103.7414, radius_m: 100 }
@@ -1099,7 +1099,7 @@ function App() {
   async function createCarModel(value) {
     const brand = canonicalBrand(value.brand, carModels)
     const model = String(value.model || '').trim().replace(/\s+/g, ' ')
-    const variant = String(value.variant || '').trim().replace(/\s+/g, ' ')
+    const variant = stripModelFromVariant(model, String(value.variant || '').replace(/\s+/g, ' '))
     if (!brand || !model) return { error: 'Isi Jenama dan Model.' }
     const existing = carModels.find((item) => carModelKey(item.brand, item.model, item.variant) === carModelKey(brand, model, variant))
     if (existing) return { data: existing }
