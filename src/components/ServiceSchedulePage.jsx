@@ -4,6 +4,7 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import { carModelFullName } from '../lib/carModels'
 import { groupForImport, parseScheduleCsv } from '../lib/serviceSchedule'
 import { clearServiceScheduleCache } from './ServiceSuggestions'
+import ServiceScheduleEditor from './ServiceScheduleEditor'
 
 function Card({ children, className = '' }) {
   return <section className={`w-full min-w-0 max-w-full overflow-hidden rounded-[1.5rem] border border-white/10 bg-panel/80 p-4 shadow-glow backdrop-blur sm:p-5 ${className}`}>{children}</section>
@@ -32,6 +33,7 @@ export default function ServiceSchedulePage({ carModels = [] }) {
   const [counts, setCounts] = useState({})
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState(null)
+  const [tab, setTab] = useState('edit')
 
   const brands = useMemo(() => [...new Set(carModels.map((m) => m.brand).filter(Boolean))].sort(), [carModels])
   const groups = useMemo(() => parsed?.entries ? groupForImport(parsed.entries, carModels, brand) : [], [parsed, carModels, brand])
@@ -80,9 +82,16 @@ export default function ServiceSchedulePage({ carModels = [] }) {
     setBusy(false)
   }
 
+  const tabs = [{ id: 'edit', label: 'Edit' }, { id: 'import', label: 'Import CSV' }]
   return <div className="grid min-w-0 gap-5">
     <Card>
       <h2 className="text-2xl font-black text-white">Service Schedule</h2>
+      <p className="mt-1 max-w-2xl text-sm text-slate-500">Service items by mileage for each car model. Staff see these as suggestions in the job card.</p>
+      <div className="mt-4 inline-flex rounded-2xl border border-white/10 bg-ink/60 p-1">{tabs.map((t) => <button key={t.id} type="button" onClick={() => setTab(t.id)} className={`min-h-9 rounded-xl px-4 text-sm font-semibold transition ${tab === t.id ? 'bg-electric text-ink' : 'text-slate-300 hover:text-white'}`}>{t.label}</button>)}</div>
+      {tab === 'edit' && <div className="mt-5"><ServiceScheduleEditor carModels={carModels} /></div>}
+    </Card>
+    {tab === 'import' && <><Card>
+      <h3 className="text-lg font-black text-white">Import CSV</h3>
       <p className="mt-1 max-w-2xl text-sm text-slate-500">Import service items by mileage from a CSV file (columns Model, Variant, Mileage (km), Tempoh (bulan), Item). Price, Service Labour, Service Tax and Grand Total rows are ignored. Importing a model replaces its existing schedule.</p>
       <div className="mt-5 grid gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]">
         <label className="grid gap-2 text-sm font-medium text-slate-200"><span>Brand</span><select className={inputClass} value={brand} onChange={(e) => setBrand(e.target.value)}>{(brands.length ? brands : ['Proton']).map((b) => <option key={b}>{b}</option>)}</select></label>
@@ -100,6 +109,6 @@ export default function ServiceSchedulePage({ carModels = [] }) {
     <Card>
       <div className="flex items-center justify-between gap-3"><div><h3 className="font-bold text-white">Models with a schedule</h3><p className="mt-1 text-xs text-slate-500">{withSchedule.length} of {carModels.length} car models.</p></div><button type="button" onClick={refreshCounts} className="rounded-xl p-2 text-slate-400 hover:bg-white/5" aria-label="Refresh"><RefreshCw size={16} /></button></div>
       <div className="mt-3 grid gap-1.5">{withSchedule.map((m) => <div key={m.id} className="flex items-center justify-between gap-3 rounded-xl bg-white/[.03] px-3 py-2 text-sm"><span className="min-w-0 break-words text-slate-200">{carModelFullName(m)}</span><span className="flex shrink-0 items-center gap-1 text-xs text-slate-500"><ListChecks size={13} /> {counts[m.id]} items</span></div>)}{!withSchedule.length && <p className="text-sm text-slate-500">No schedule imported yet.</p>}</div>
-    </Card>
+    </Card></>}
   </div>
 }

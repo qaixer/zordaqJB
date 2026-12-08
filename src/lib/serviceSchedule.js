@@ -173,3 +173,36 @@ export function cleanMileage(value) {
   const n = parseNumber(value)
   return n == null ? null : Math.min(n, 2000000)
 }
+
+// Senarai nama model (unik, ikut abjad/nombor) untuk satu brand — dropdown "Model" dalam editor.
+export function modelOptions(carModels = [], brand) {
+  const b = String(brand || '').trim().toLowerCase()
+  const names = carModels.filter((m) => String(m.brand || '').trim().toLowerCase() === b).map((m) => String(m.model || '').trim()).filter(Boolean)
+  return [...new Set(names)].sort((x, y) => x.localeCompare(y, 'en', { numeric: true, sensitivity: 'base' }))
+}
+
+// Variant untuk model terpilih (rekod car_models), ikut sort_order kemudian nama.
+export function variantOptions(carModels = [], brand, model) {
+  const b = String(brand || '').trim().toLowerCase()
+  const m = String(model || '').trim().toLowerCase()
+  return carModels
+    .filter((cm) => String(cm.brand || '').trim().toLowerCase() === b && String(cm.model || '').trim().toLowerCase() === m)
+    .sort((x, y) => (x.sort_order ?? 0) - (y.sort_order ?? 0) || String(x.variant || '').localeCompare(String(y.variant || ''), 'en', { numeric: true }))
+}
+
+// Cadangan tempoh bulan untuk mileage baru ikut corak ProCare (10,000 km = 6 bulan, 1,000 km = 1 bulan).
+export function defaultMonths(km) {
+  const n = Number(km)
+  if (!n || n <= 0) return null
+  if (n <= 1000) return 1
+  return Math.max(1, Math.round((n / 10000) * 6))
+}
+
+// Tukar kedudukan item (atas/bawah) -> senarai { id, sort_order } yang perlu dikemas kini.
+export function moveItem(items = [], index, direction) {
+  const target = index + direction
+  if (index < 0 || target < 0 || index >= items.length || target >= items.length) return []
+  const order = items.map((item) => item.id)
+  ;[order[index], order[target]] = [order[target], order[index]]
+  return order.map((id, i) => ({ id, sort_order: i + 1 })).filter((row) => items.find((item) => item.id === row.id)?.sort_order !== row.sort_order)
+}

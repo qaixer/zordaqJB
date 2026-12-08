@@ -100,3 +100,21 @@ test('cleanMileage strips separators', () => {
   assert.equal(cleanMileage('87,400 km'), 87400)
   assert.equal(cleanMileage(''), null)
 })
+
+test('editor helpers: model/variant options, default months, move item', async () => {
+  const { modelOptions, variantOptions, defaultMonths, moveItem } = await import('./serviceSchedule.js')
+  const models = [
+    { id: 'a', brand: 'Proton', model: 'X70', variant: '1.8 TGDi 2WD' },
+    { id: 'b', brand: 'Proton', model: 'X70', variant: '1.5 TGDi 2WD' },
+    { id: 'c', brand: 'Proton', model: '2024 X50', variant: '1.5T' },
+    { id: 'd', brand: 'Perodua', model: 'Myvi', variant: 'Gen 3' },
+  ]
+  assert.deepEqual(modelOptions(models, 'proton'), ['2024 X50', 'X70'])
+  assert.deepEqual(variantOptions(models, 'Proton', 'x70').map((m) => m.id), ['b', 'a'])
+  assert.equal(defaultMonths(1000), 1)
+  assert.equal(defaultMonths(90000), 54)
+  assert.equal(defaultMonths(''), null)
+  const items = [{ id: 'p', sort_order: 1 }, { id: 'q', sort_order: 2 }, { id: 'r', sort_order: 3 }]
+  assert.deepEqual(moveItem(items, 2, -1), [{ id: 'r', sort_order: 2 }, { id: 'q', sort_order: 3 }])
+  assert.deepEqual(moveItem(items, 0, -1), [])
+})
