@@ -2,7 +2,7 @@ import { Component, useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle, ArrowRight, CalendarDays, CalendarRange, Check, ChevronDown, ClipboardList, Clock3, Download, Gauge, History, LogOut,
   KeyRound, Mail, MapPin, Menu, Palmtree, PanelLeft, Plus, Settings, ShieldCheck, Smartphone, UserRound,
-  Users, X, XCircle, Zap, Pencil, Search, ChevronLeft, ChevronRight, Trash2,
+  Users, X, XCircle, Zap, Pencil, Search, ChevronLeft, ChevronRight, Trash2, CarFront,
 } from 'lucide-react'
 import { demoPassword, demoUsers, isSupabaseConfigured, readDemo, supabase, writeDemo } from './lib/supabase'
 import { formatDate, formatTime, greetingLocal, hoursBetween, nowIso, todayLocal, yearLocal } from './lib/date'
@@ -10,6 +10,7 @@ import { getBrowserPosition, haversineDistance } from './lib/geo'
 import { googleCalendarAction } from './lib/googleCalendar'
 import JobCardsPage from './components/JobCardsPage'
 import AppointmentsPage from './components/AppointmentsPage'
+import CarModelsPage from './components/CarModelsPage'
 import { compressImage, normalizePlateNo } from './lib/jobCards'
 import { canonicalBrand, carModelKey, stripModelFromVariant } from './lib/carModels'
 import { checkLeaveFits, dateDays, getBalance, leaveDays, leaveDaysByYear, setPublicHolidays } from './lib/leave'
@@ -209,7 +210,7 @@ function InviteSetupScreen({ onComplete }) {
 function Sidebar({ user, active, setActive, onSignOut, open, setOpen }) {
   const accountLink = { id: 'account', label: 'Account', icon: KeyRound }
   const staffLinks = [{ id: 'dashboard', label: 'Today', icon: Gauge }, { id: 'appointments', label: 'Appointments', icon: CalendarRange }, { id: 'job-cards', label: 'Job Cards', icon: ClipboardList }, { id: 'vehicle-history', label: 'Vehicle History', icon: History }, { id: 'leave', label: 'My Leave', icon: Palmtree }, accountLink]
-  const adminLinks = [{ id: 'overview', label: 'Overview', icon: Gauge }, { id: 'appointments', label: 'Appointments', icon: CalendarRange }, { id: 'job-cards', label: 'Job Cards', icon: ClipboardList }, { id: 'vehicle-history', label: 'Vehicle History', icon: History }, { id: 'people', label: 'Staff', icon: Users }, { id: 'attendance', label: 'Attendance', icon: Clock3 }, { id: 'leave-admin', label: 'Leave Requests', icon: Palmtree }, { id: 'settings', label: 'Settings', icon: Settings }, accountLink]
+  const adminLinks = [{ id: 'overview', label: 'Overview', icon: Gauge }, { id: 'appointments', label: 'Appointments', icon: CalendarRange }, { id: 'job-cards', label: 'Job Cards', icon: ClipboardList }, { id: 'vehicle-history', label: 'Vehicle History', icon: History }, { id: 'car-models', label: 'Car Model', icon: CarFront }, { id: 'people', label: 'Staff', icon: Users }, { id: 'attendance', label: 'Attendance', icon: Clock3 }, { id: 'leave-admin', label: 'Leave Requests', icon: Palmtree }, { id: 'settings', label: 'Settings', icon: Settings }, accountLink]
   const links = user.role === 'admin' ? adminLinks : staffLinks
   return <><div className={`fixed inset-0 z-30 bg-black/50 transition lg:hidden ${open ? 'visible opacity-100' : 'invisible opacity-0'}`} onClick={() => setOpen(false)} /><aside className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-white/10 bg-ink p-4 transition-transform lg:static lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
     <div className="flex items-center justify-between px-2 py-2"><Logo compact /><button className="rounded-xl p-2 text-slate-500 lg:hidden" onClick={() => setOpen(false)}><X size={18} /></button></div>
@@ -1118,6 +1119,56 @@ function App() {
     } catch (error) { return { error: error.message || 'Model kereta tidak dapat disimpan.' } }
   }
 
+  // Page Car Model (admin sahaja; RLS car_models juga hadkan update/delete kepada admin).
+  async function saveCarModel(value) {
+    if (user.role !== 'admin') return { error: 'Admins only.' }
+    const model = String(value.model || '').trim().replace(/\s+/g, ' ')
+    const row = {
+      brand: canonicalBrand(value.brand, carModels.filter((item) => item.id !== value.id)),
+      model,
+      variant: stripModelFromVariant(model, String(value.variant || '').replace(/\s+/g, ' ')),
+      notes: String(value.notes || '').trim() || null,
+      is_active: value.is_active !== false,
+      sort_order: Number(value.sort_order) || 0,
+    }
+    if (!row.brand || !row.model) return { error: 'Brand and model are required.' }
+    const duplicate = carModels.find((item) => item.id !== value.id && carModelKey(item.brand, item.model, item.variant) === carModelKey(row.brand, row.model, row.variant))
+    if (duplicate) return { error: 'This model already exists.' }
+    try {
+      if (!isSupabaseConfigured) {
+        const saved = value.id ? { ...carModels.find((item) => item.id === value.id), ...row } : { ...row, id: `car-model-${Date.now()}`, created_by: user.id, created_at: nowIso() }
+        setCarModels((prev) => value.id ? prev.map((item) => item.id === value.id ? saved : item) : [...prev, saved])
+      } else {
+        const result = value.id
+          ? await supabase.from('car_models').update(row).eq('id', value.id).select().single()
+          : await supabase.from('car_models').insert(row).select().single()
+        if (result.error) throw result.error
+        setCarModels((prev) => value.id ? prev.map((item) => item.id === value.id ? result.data : item) : [...prev, result.data])
+      }
+      setNotice({ type: 'success', message: value.id ? 'Car model updated.' : 'Car model added.' })
+      return {}
+    } catch (error) {
+      return { error: error.code === '23505' ? 'This model already exists.' : error.message || 'Car model could not be saved.' }
+    }
+  }
+
+  async function deleteCarModel(item) {
+    if (user.role !== 'admin') return { error: 'Admins only.' }
+    try {
+      if (isSupabaseConfigured) {
+        const result = await supabase.from('car_models').delete().eq('id', item.id).select('id')
+        if (result.error) throw result.error
+        if (!result.data?.length) throw new Error('Car model could not be deleted.')
+      }
+      setCarModels((prev) => prev.filter((row) => row.id !== item.id))
+      // Kereta yang guna model ni jadi "Belum ditetapkan" (FK on delete set null).
+      setVehicles((prev) => prev.map((row) => row.car_model_id === item.id ? { ...row, car_model_id: null } : row))
+      setJobCards((prev) => prev.map((job) => job.vehicles?.car_model_id === item.id ? { ...job, vehicles: { ...job.vehicles, car_model_id: null } } : job))
+      setNotice({ type: 'success', message: 'Car model deleted.' })
+      return {}
+    } catch (error) { return { error: error.message || 'Car model could not be deleted.' } }
+  }
+
   async function saveJobCard(form) {
     const plate = normalizePlateNo(form.plate_no)
     if (!plate) { setNotice({ type: 'error', message: 'Enter a registration number.' }); return { error: 'plate' } }
@@ -1205,7 +1256,7 @@ function App() {
   }
 
   if (!user) return inviteMode && isSupabaseConfigured ? <InviteSetupScreen onComplete={login} /> : <AuthScreen onLogin={login} />
-  const titles = { dashboard: 'Today', appointments: 'Appointments', leave: 'My Leave', overview: 'Operations overview', people: 'Staff', attendance: 'Attendance', 'leave-admin': 'Leave Requests', settings: 'Workshop settings', account: 'Account', 'job-cards': 'Job Cards', 'vehicle-history': 'Vehicle History' }
+  const titles = { dashboard: 'Today', appointments: 'Appointments', leave: 'My Leave', overview: 'Operations overview', people: 'Staff', attendance: 'Attendance', 'leave-admin': 'Leave Requests', settings: 'Workshop settings', account: 'Account', 'job-cards': 'Job Cards', 'vehicle-history': 'Vehicle History', 'car-models': 'Car Models' }
   let page
   if (active === 'dashboard') page = <StaffDashboard user={user} attendance={attendance} settings={settings} leaves={leaves} balances={effectiveBalances} appointments={appointments} jobCards={jobCards} onClock={clock} notice={notice} setActive={setActive} />
   if (active === 'appointments') page = <AppointmentsPage user={user} appointments={appointments} vehicles={vehicles} carModels={carModels} onSave={saveAppointment} onDelete={deleteAppointment} onMoveToJobCard={moveAppointmentToJobCard} />
@@ -1217,6 +1268,7 @@ function App() {
   if (active === 'settings') page = <SettingsPage settings={settings} onSave={saveSettings} rejectedLeaveCount={leaves.filter((item) => item.status === 'Rejected').length} onDeleteRejectedLeaves={deleteRejectedLeaves} />
   if (active === 'account') page = <AccountPage user={user} onChangePassword={changeOwnPassword} />
   if (active === 'job-cards') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} carModels={carModels} onCreateCarModel={createCarModel} onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />
+  if (active === 'car-models' && user.role === 'admin') page = <CarModelsPage carModels={carModels} vehicles={vehicles} onSave={saveCarModel} onDelete={deleteCarModel} />
   if (active === 'vehicle-history') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} carModels={carModels} onCreateCarModel={createCarModel} isHistoryPage onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />
   return <div className="min-h-screen bg-ink text-white lg:flex"><Sidebar user={user} active={active} setActive={setActive} onSignOut={signOut} open={menuOpen} setOpen={setMenuOpen} /><div className="min-w-0 flex-1"><Header user={user} title={titles[active]} onMenu={() => setMenuOpen(true)} /><main className="mx-auto max-w-7xl p-4 pb-24 sm:p-8">{notice.message && active !== 'dashboard' && <div className={`mb-5 rounded-2xl border px-4 py-3 text-sm ${notice.type === 'error' ? 'border-red-300/20 bg-red-400/10 text-red-100' : 'border-lime/20 bg-lime/10 text-lime'}`}>{notice.message}</div>}{page}</main><div className="fixed bottom-4 right-4 hidden items-center gap-2 rounded-full border border-white/10 bg-panel/90 px-3 py-2 text-[11px] text-slate-400 shadow-xl sm:flex"><span className="h-2 w-2 rounded-full bg-lime" /> Asia/Kuala Lumpur</div></div></div>
 }
