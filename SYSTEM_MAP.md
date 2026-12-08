@@ -3,6 +3,7 @@
 > Peta induk sistem. Letak fail yang SAMA dalam kedua-dua repo (workshop & payroll).
 > Bila ada table / function / edge function baru, kemas kini fail ini dalam KEDUA-DUA repo.
 > Disemak terus dari Supabase & Vercel pada 6 Dis 2026. Bahagian sempadan payroll & peta frontend disemak semula dari kod repo workshop pada 6 Dis 2026.
+> 8 Dis 2026: tambah `car_models`, `vehicle_model_audit` dan `vehicles.car_model_id` (migration `20261208090000_car_models.sql`, belum di-apply ke live sehingga Paan apply dari PC).
 
 ## 1. Gambaran keseluruhan
 
@@ -47,7 +48,9 @@ Storage bucket: `leave-attachments` (private)
 **Job card**
 | Table | Fungsi |
 |---|---|
-| `vehicles` | PK `plate_no` (dinormalkan), car_model |
+| `vehicles` | PK `plate_no` (dinormalkan), `car_model` (teks customer, ditimpa setiap booking/job card), `car_model_id` → `car_models` (model disahkan, diset staff dari job card sahaja), `car_model_set_by`, `car_model_set_at` |
+| `car_models` | Rujukan model kereta disahkan: brand, model, variant, notes, is_active, sort_order. Unique ikut `lower(trim(...))`. Staff boleh baca & tambah; ubah/padam admin sahaja. Seed variant Proton (ProCare) |
+| `vehicle_model_audit` | Log tukar `vehicles.car_model_id` (old/new, changed_by). Ditulis oleh trigger sahaja |
 | `job_cards` | Job utama: plate_no, aduan, status (`Baru` → `Diagnos` → `Tunggu Parts` → `Sedang Repair` → `Siap` → `Collected`), customer, assigned_staff |
 | `job_items` | Senarai kerja per job (is_done) |
 | `job_parts` | Parts per job (name, qty) |
@@ -55,7 +58,7 @@ Storage bucket: `leave-attachments` (private)
 | `job_status_history` | Sejarah tukar status |
 | `job_card_audit_log` | Audit semua perubahan job card |
 
-Function/trigger: `normalize_plate_no`, `normalise_vehicle_plate`, `normalise_job_card_plate`, `record_job_card_audit`, `record_job_status_change`, `prevent_staff_job_card_edit`
+Function/trigger: `normalize_plate_no`, `normalise_vehicle_plate`, `normalise_job_card_plate`, `record_job_card_audit`, `record_job_status_change`, `prevent_staff_job_card_edit`, `vehicles_car_model_stamp` (BEFORE, set `car_model_set_by/at`), `vehicles_car_model_audit` (AFTER, tulis `vehicle_model_audit`), RPC `find_or_create_car_model(brand, model, variant)`
 Storage bucket: `job-photos` (private)
 
 **Appointment & integrasi**
@@ -122,6 +125,8 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/components/AppointmentsPage.jsx` | Appointment |
 | `src/lib/leave.js` | Logik baki cuti (AL/MC/UPL, cuti umum, Ahad) — ada test |
 | `src/lib/jobCards.js` | Helper job card — ada test |
+| `src/lib/carModels.js` | Label model disahkan, kumpulan dropdown, amaran model customer berbeza — ada test |
+| `src/components/CarModelPicker.jsx`, `ConfirmDialog.jsx` | Dropdown "Model kereta (disahkan)" + tambah model baru; dialog pengesahan dalam app |
 | `src/lib/geo.js`, `date.js`, `csv.js` | Jarak GPS, tarikh MYT, eksport CSV |
 | `src/lib/supabase.js` | Client Supabase (mod demo jika env kosong) |
 | `src/lib/googleCalendar.js` | Panggil edge function `google-calendar-appointments` |

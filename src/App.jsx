@@ -11,12 +11,18 @@ import { googleCalendarAction } from './lib/googleCalendar'
 import JobCardsPage from './components/JobCardsPage'
 import AppointmentsPage from './components/AppointmentsPage'
 import { compressImage, normalizePlateNo } from './lib/jobCards'
+import { canonicalBrand, carModelKey } from './lib/carModels'
 import { checkLeaveFits, dateDays, getBalance, leaveDays, leaveDaysByYear, setPublicHolidays } from './lib/leave'
 
 const defaultSettings = { workshop_lat: 1.4927, workshop_lng: 103.7414, radius_m: 100 }
 const STAFF_LEAVE_TYPES = ['MC', 'AL']
 const ALL_LEAVE_TYPES = ['MC', 'AL', 'UPL']
 const LOCAL_SNAPSHOT_VERSION = 'supabase-20261128'
+const DEMO_CAR_MODELS = [
+  { id: 'demo-car-x70-15', brand: 'Proton', model: 'X70', variant: '1.5 TGDi 2WD', notes: null, is_active: true, sort_order: 0 },
+  { id: 'demo-car-exora-cvt', brand: 'Proton', model: 'EXORA', variant: 'EXORA CVT', notes: null, is_active: true, sort_order: 0 },
+  { id: 'demo-car-x50', brand: 'Proton', model: 'X50', variant: '1.5T / 1.5 TGDi', notes: null, is_active: true, sort_order: 0 },
+]
 const localSnapshotModules = import.meta.glob('./localSnapshot.js', { eager: true, import: 'localSnapshot' })
 const localSnapshot = localSnapshotModules['./localSnapshot.js'] || {}
 
@@ -621,6 +627,7 @@ function App() {
   const [settings, setSettings] = useState(() => readLocalData('settings', defaultSettings))
   const [jobCards, setJobCards] = useState(() => readLocalData('jobCards', []))
   const [vehicles, setVehicles] = useState(() => readLocalData('vehicles', []))
+  const [carModels, setCarModels] = useState(() => readLocalData('carModels', isSupabaseConfigured ? [] : DEMO_CAR_MODELS))
   const [appointments, setAppointments] = useState(() => readLocalData('appointments', isSupabaseConfigured ? [] : seedAppointments()))
   const [notice, setNotice] = useState({})
 
@@ -654,6 +661,7 @@ function App() {
   useEffect(() => { writeDemo('settings', settings) }, [settings])
   useEffect(() => { writeDemo('jobCards', jobCards) }, [jobCards])
   useEffect(() => { writeDemo('vehicles', vehicles) }, [vehicles])
+  useEffect(() => { writeDemo('carModels', carModels) }, [carModels])
   useEffect(() => { writeDemo('appointments', appointments) }, [appointments])
   useEffect(() => { if (!isSupabaseConfigured) writeDemo('localSnapshotVersion', LOCAL_SNAPSHOT_VERSION) }, [])
   useEffect(() => { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {}) }, [])
@@ -738,7 +746,7 @@ function App() {
   async function refreshJobCards() {
     if (!isSupabaseConfigured) return
     try {
-      const [jobsResult, vehiclesResult, itemsResult, partsResult, historyResult, photosResult, auditResult] = await Promise.all([
+      const [jobsResult, vehiclesResult, itemsResult, partsResult, historyResult, photosResult, auditResult, carModelsResult] = await Promise.all([
         supabase.from('job_cards').select('*').order('check_in_date', { ascending: false }),
         supabase.from('vehicles').select('*').order('plate_no'),
         supabase.from('job_items').select('*'),
@@ -746,8 +754,10 @@ function App() {
         supabase.from('job_status_history').select('*').order('changed_at', { ascending: false }),
         supabase.from('job_photos').select('*').order('uploaded_at', { ascending: false }),
         supabase.from('job_card_audit_log').select('*').order('edited_at', { ascending: false }),
+        supabase.from('car_models').select('*').order('brand').order('model').order('sort_order').order('variant'),
       ])
       if (jobsResult.error) { setNotice({ type: 'error', message: jobsResult.error.message }); return }
+      if (!carModelsResult.error) setCarModels(carModelsResult.data || [])
       const itemsByJob = (itemsResult.data || []).reduce((all, item) => ({ ...all, [item.job_id]: [...(all[item.job_id] || []), item] }), {})
       const partsByJob = (partsResult.data || []).reduce((all, item) => ({ ...all, [item.job_id]: [...(all[item.job_id] || []), item] }), {})
       const historyByJob = (historyResult.data || []).reduce((all, item) => ({ ...all, [item.job_id]: [...(all[item.job_id] || []), item] }), {})
@@ -1085,6 +1095,29 @@ function App() {
     }
   }
 
+  // Cari atau tambah model dalam car_models. Rekod sama (beza huruf besar/kecil) -> guna yang sedia ada.
+  async function createCarModel(value) {
+    const brand = canonicalBrand(value.brand, carModels)
+    const model = String(value.model || '').trim().replace(/\s+/g, ' ')
+    const variant = String(value.variant || '').trim().replace(/\s+/g, ' ')
+    if (!brand || !model) return { error: 'Isi Jenama dan Model.' }
+    const existing = carModels.find((item) => carModelKey(item.brand, item.model, item.variant) === carModelKey(brand, model, variant))
+    if (existing) return { data: existing }
+    try {
+      if (!isSupabaseConfigured) {
+        const row = { id: `car-model-${Date.now()}`, brand, model, variant, notes: null, is_active: true, sort_order: 0, created_by: user.id, created_at: nowIso() }
+        setCarModels((prev) => [...prev, row])
+        return { data: row }
+      }
+      const rpcResult = await supabase.rpc('find_or_create_car_model', { p_brand: brand, p_model: model, p_variant: variant })
+      if (rpcResult.error) throw rpcResult.error
+      const rowResult = await supabase.from('car_models').select('*').eq('id', rpcResult.data).single()
+      if (rowResult.error) throw rowResult.error
+      setCarModels((prev) => prev.some((item) => item.id === rowResult.data.id) ? prev : [...prev, rowResult.data])
+      return { data: rowResult.data }
+    } catch (error) { return { error: error.message || 'Model kereta tidak dapat disimpan.' } }
+  }
+
   async function saveJobCard(form) {
     const plate = normalizePlateNo(form.plate_no)
     if (!plate) { setNotice({ type: 'error', message: 'Enter a registration number.' }); return { error: 'plate' } }
@@ -1093,18 +1126,21 @@ function App() {
     const becameReady = form.status === 'Siap' && previousJob?.status !== 'Siap'
     try {
       if (!isSupabaseConfigured) {
-        const vehicle = vehicles.find((item) => normalizePlateNo(item.plate_no) === plate) || { plate_no: plate, car_model: form.car_model || '', visit_count: 0 }
+        const vehicle = vehicles.find((item) => normalizePlateNo(item.plate_no) === plate) || { plate_no: plate, car_model: form.car_model || '', car_model_id: null, visit_count: 0 }
+        const modelId = form.car_model_id && form.car_model_id !== vehicle.car_model_id ? form.car_model_id : vehicle.car_model_id || null
         const id = form.id || `job-${Date.now()}`
         const current = jobCards.find((item) => item.id === id)
         const auditEntry = { id: `audit-${Date.now()}`, job_id: id, edited_by: user.id, edited_at: nowIso(), action: form.id ? 'job_cards_updated' : 'job_cards_created', changed_fields: { details: true, items: true, parts: true }, old_value: current || null, new_value: form }
-        const item = { ...form, id, plate_no: plate, vehicles: { ...vehicle, car_model: form.car_model || vehicle.car_model }, job_items: (form.job_items || []).filter((row) => row.description?.trim()), job_parts: (form.job_parts || []).filter((row) => row.name?.trim()), job_status_history: current?.job_status_history || [{ id: `history-${Date.now()}`, old_status: null, new_status: form.status, changed_by: user.id, changed_at: nowIso() }], job_card_audit_log: [...(current?.job_card_audit_log || []), auditEntry], job_photos: current?.job_photos || [] }
+        const item = { ...form, id, plate_no: plate, vehicles: { ...vehicle, car_model: form.car_model || vehicle.car_model, car_model_id: modelId }, job_items: (form.job_items || []).filter((row) => row.description?.trim()), job_parts: (form.job_parts || []).filter((row) => row.name?.trim()), job_status_history: current?.job_status_history || [{ id: `history-${Date.now()}`, old_status: null, new_status: form.status, changed_by: user.id, changed_at: nowIso() }], job_card_audit_log: [...(current?.job_card_audit_log || []), auditEntry], job_photos: current?.job_photos || [] }
         setJobCards((prev) => form.id ? prev.map((row) => row.id === form.id ? item : row) : [item, ...prev])
-        setVehicles((prev) => prev.some((row) => normalizePlateNo(row.plate_no) === plate) ? prev.map((row) => normalizePlateNo(row.plate_no) === plate ? { ...row, car_model: form.car_model || row.car_model, visit_count: form.id ? row.visit_count : row.visit_count + 1 } : row) : [...prev, { ...vehicle, car_model: form.car_model || vehicle.car_model, visit_count: 1 }])
+        setVehicles((prev) => prev.some((row) => normalizePlateNo(row.plate_no) === plate) ? prev.map((row) => normalizePlateNo(row.plate_no) === plate ? { ...row, car_model: form.car_model || row.car_model, car_model_id: modelId, visit_count: form.id ? row.visit_count : row.visit_count + 1 } : row) : [...prev, { ...vehicle, car_model: form.car_model || vehicle.car_model, car_model_id: modelId, visit_count: 1 }])
         setNotice({ type: 'success', message: form.id ? 'Job card updated.' : 'Job card created successfully.' })
         return {}
       }
       let vehicle = vehicles.find((item) => normalizePlateNo(item.plate_no) === plate)
-      const vehicleResult = await supabase.from('vehicles').upsert({ plate_no: plate, car_model: form.car_model || '' }).select().single()
+      // car_model_id hanya dihantar bila staff pilih/tukar model, supaya upsert biasa tak sentuh nilai sedia ada.
+      const modelChanged = Boolean(form.car_model_id) && form.car_model_id !== (vehicle?.car_model_id || null)
+      const vehicleResult = await supabase.from('vehicles').upsert({ plate_no: plate, car_model: form.car_model || '', ...(modelChanged ? { car_model_id: form.car_model_id } : {}) }).select().single()
       if (vehicleResult.error) throw vehicleResult.error
       vehicle = vehicleResult.data
       const payload = { plate_no: plate, customer_complaint: form.customer_complaint.trim(), customer_name: form.customer_name?.trim() || null, customer_phone: form.customer_phone?.trim() || null, check_in_date: form.check_in_date, status: form.status, notes: form.notes || null, assigned_staff: form.assigned_staff || null }
@@ -1172,7 +1208,7 @@ function App() {
   const titles = { dashboard: 'Today', appointments: 'Appointments', leave: 'My Leave', overview: 'Operations overview', people: 'Staff', attendance: 'Attendance', 'leave-admin': 'Leave Requests', settings: 'Workshop settings', account: 'Account', 'job-cards': 'Job Cards', 'vehicle-history': 'Vehicle History' }
   let page
   if (active === 'dashboard') page = <StaffDashboard user={user} attendance={attendance} settings={settings} leaves={leaves} balances={effectiveBalances} appointments={appointments} jobCards={jobCards} onClock={clock} notice={notice} setActive={setActive} />
-  if (active === 'appointments') page = <AppointmentsPage user={user} appointments={appointments} onSave={saveAppointment} onDelete={deleteAppointment} onMoveToJobCard={moveAppointmentToJobCard} />
+  if (active === 'appointments') page = <AppointmentsPage user={user} appointments={appointments} vehicles={vehicles} carModels={carModels} onSave={saveAppointment} onDelete={deleteAppointment} onMoveToJobCard={moveAppointmentToJobCard} />
   if (active === 'leave') page = <LeavePage user={user} leaves={leaves} balances={effectiveBalances} onSubmit={submitLeave} onCancel={cancelLeave} />
   if (active === 'overview') page = <AdminOverview users={users} attendance={attendance} leaves={leaves} appointments={appointments} setActive={setActive} />
   if (active === 'people') page = <PeoplePage users={users} leaves={leaves} balances={effectiveBalances} minimums={minimums} employment={employment} onToggle={toggleUser} onBalanceSave={saveBalance} onEdit={editUser} onInvite={inviteStaff} />
@@ -1180,8 +1216,8 @@ function App() {
   if (active === 'leave-admin') page = <LeaveAdminPage users={users} leaves={leaves} balances={effectiveBalances} onDecision={decideLeave} onAdd={addLeaveForStaff} />
   if (active === 'settings') page = <SettingsPage settings={settings} onSave={saveSettings} rejectedLeaveCount={leaves.filter((item) => item.status === 'Rejected').length} onDeleteRejectedLeaves={deleteRejectedLeaves} />
   if (active === 'account') page = <AccountPage user={user} onChangePassword={changeOwnPassword} />
-  if (active === 'job-cards') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />
-  if (active === 'vehicle-history') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} isHistoryPage onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />
+  if (active === 'job-cards') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} carModels={carModels} onCreateCarModel={createCarModel} onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />
+  if (active === 'vehicle-history') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} carModels={carModels} onCreateCarModel={createCarModel} isHistoryPage onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />
   return <div className="min-h-screen bg-ink text-white lg:flex"><Sidebar user={user} active={active} setActive={setActive} onSignOut={signOut} open={menuOpen} setOpen={setMenuOpen} /><div className="min-w-0 flex-1"><Header user={user} title={titles[active]} onMenu={() => setMenuOpen(true)} /><main className="mx-auto max-w-7xl p-4 pb-24 sm:p-8">{notice.message && active !== 'dashboard' && <div className={`mb-5 rounded-2xl border px-4 py-3 text-sm ${notice.type === 'error' ? 'border-red-300/20 bg-red-400/10 text-red-100' : 'border-lime/20 bg-lime/10 text-lime'}`}>{notice.message}</div>}{page}</main><div className="fixed bottom-4 right-4 hidden items-center gap-2 rounded-full border border-white/10 bg-panel/90 px-3 py-2 text-[11px] text-slate-400 shadow-xl sm:flex"><span className="h-2 w-2 rounded-full bg-lime" /> Asia/Kuala Lumpur</div></div></div>
 }
 
