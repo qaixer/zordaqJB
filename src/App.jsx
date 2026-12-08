@@ -3,6 +3,7 @@ import {
   AlertCircle, ArrowRight, CalendarDays, CalendarRange, Check, ChevronDown, ClipboardList, Clock3, Download, Gauge, History, LogOut,
   KeyRound, Mail, MapPin, Menu, Palmtree, PanelLeft, Plus, Settings, ShieldCheck, Smartphone, UserRound,
   Users, X, XCircle, Zap, Pencil, Search, ChevronLeft, ChevronRight, Trash2, CarFront,
+  Wrench,
 } from 'lucide-react'
 import { demoPassword, demoUsers, isSupabaseConfigured, readDemo, supabase, writeDemo } from './lib/supabase'
 import { formatDate, formatTime, greetingLocal, hoursBetween, nowIso, todayLocal, yearLocal } from './lib/date'
@@ -11,6 +12,8 @@ import { googleCalendarAction } from './lib/googleCalendar'
 import JobCardsPage from './components/JobCardsPage'
 import AppointmentsPage from './components/AppointmentsPage'
 import CarModelsPage from './components/CarModelsPage'
+import ServiceSchedulePage from './components/ServiceSchedulePage'
+import { cleanMileage } from './lib/serviceSchedule'
 import { compressImage, normalizePlateNo } from './lib/jobCards'
 import { canonicalBrand, carModelKey, stripModelFromVariant } from './lib/carModels'
 import { checkLeaveFits, dateDays, getBalance, leaveDays, leaveDaysByYear, setPublicHolidays } from './lib/leave'
@@ -210,7 +213,7 @@ function InviteSetupScreen({ onComplete }) {
 function Sidebar({ user, active, setActive, onSignOut, open, setOpen }) {
   const accountLink = { id: 'account', label: 'Account', icon: KeyRound }
   const staffLinks = [{ id: 'dashboard', label: 'Today', icon: Gauge }, { id: 'appointments', label: 'Appointments', icon: CalendarRange }, { id: 'job-cards', label: 'Job Cards', icon: ClipboardList }, { id: 'vehicle-history', label: 'Vehicle History', icon: History }, { id: 'leave', label: 'My Leave', icon: Palmtree }, accountLink]
-  const adminLinks = [{ id: 'overview', label: 'Overview', icon: Gauge }, { id: 'appointments', label: 'Appointments', icon: CalendarRange }, { id: 'job-cards', label: 'Job Cards', icon: ClipboardList }, { id: 'vehicle-history', label: 'Vehicle History', icon: History }, { id: 'car-models', label: 'Car Model', icon: CarFront }, { id: 'people', label: 'Staff', icon: Users }, { id: 'attendance', label: 'Attendance', icon: Clock3 }, { id: 'leave-admin', label: 'Leave Requests', icon: Palmtree }, { id: 'settings', label: 'Settings', icon: Settings }, accountLink]
+  const adminLinks = [{ id: 'overview', label: 'Overview', icon: Gauge }, { id: 'appointments', label: 'Appointments', icon: CalendarRange }, { id: 'job-cards', label: 'Job Cards', icon: ClipboardList }, { id: 'vehicle-history', label: 'Vehicle History', icon: History }, { id: 'car-models', label: 'Car Model', icon: CarFront }, { id: 'service-schedule', label: 'Service Schedule', icon: Wrench }, { id: 'people', label: 'Staff', icon: Users }, { id: 'attendance', label: 'Attendance', icon: Clock3 }, { id: 'leave-admin', label: 'Leave Requests', icon: Palmtree }, { id: 'settings', label: 'Settings', icon: Settings }, accountLink]
   const links = user.role === 'admin' ? adminLinks : staffLinks
   return <><div className={`fixed inset-0 z-30 bg-black/50 transition lg:hidden ${open ? 'visible opacity-100' : 'invisible opacity-0'}`} onClick={() => setOpen(false)} /><aside className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-white/10 bg-ink p-4 transition-transform lg:static lg:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
     <div className="flex items-center justify-between px-2 py-2"><Logo compact /><button className="rounded-xl p-2 text-slate-500 lg:hidden" onClick={() => setOpen(false)}><X size={18} /></button></div>
@@ -1194,7 +1197,7 @@ function App() {
       const vehicleResult = await supabase.from('vehicles').upsert({ plate_no: plate, car_model: form.car_model || '', ...(modelChanged ? { car_model_id: form.car_model_id } : {}) }).select().single()
       if (vehicleResult.error) throw vehicleResult.error
       vehicle = vehicleResult.data
-      const payload = { plate_no: plate, customer_complaint: form.customer_complaint.trim(), customer_name: form.customer_name?.trim() || null, customer_phone: form.customer_phone?.trim() || null, check_in_date: form.check_in_date, status: form.status, notes: form.notes || null, assigned_staff: form.assigned_staff || null }
+      const payload = { plate_no: plate, customer_complaint: form.customer_complaint.trim(), customer_name: form.customer_name?.trim() || null, customer_phone: form.customer_phone?.trim() || null, check_in_date: form.check_in_date, status: form.status, notes: form.notes || null, assigned_staff: form.assigned_staff || null, mileage_km: cleanMileage(form.mileage_km) }
       const jobResult = form.id
         ? await supabase.from('job_cards').update(payload).eq('id', form.id).select().single()
         : await supabase.from('job_cards').insert({ ...payload, created_by: user.id }).select().single()
@@ -1256,7 +1259,7 @@ function App() {
   }
 
   if (!user) return inviteMode && isSupabaseConfigured ? <InviteSetupScreen onComplete={login} /> : <AuthScreen onLogin={login} />
-  const titles = { dashboard: 'Today', appointments: 'Appointments', leave: 'My Leave', overview: 'Operations overview', people: 'Staff', attendance: 'Attendance', 'leave-admin': 'Leave Requests', settings: 'Workshop settings', account: 'Account', 'job-cards': 'Job Cards', 'vehicle-history': 'Vehicle History', 'car-models': 'Car Models' }
+  const titles = { dashboard: 'Today', appointments: 'Appointments', leave: 'My Leave', overview: 'Operations overview', people: 'Staff', attendance: 'Attendance', 'leave-admin': 'Leave Requests', settings: 'Workshop settings', account: 'Account', 'job-cards': 'Job Cards', 'vehicle-history': 'Vehicle History', 'car-models': 'Car Models', 'service-schedule': 'Service Schedule' }
   let page
   if (active === 'dashboard') page = <StaffDashboard user={user} attendance={attendance} settings={settings} leaves={leaves} balances={effectiveBalances} appointments={appointments} jobCards={jobCards} onClock={clock} notice={notice} setActive={setActive} />
   if (active === 'appointments') page = <AppointmentsPage user={user} appointments={appointments} vehicles={vehicles} carModels={carModels} onSave={saveAppointment} onDelete={deleteAppointment} onMoveToJobCard={moveAppointmentToJobCard} />
@@ -1268,6 +1271,7 @@ function App() {
   if (active === 'settings') page = <SettingsPage settings={settings} onSave={saveSettings} rejectedLeaveCount={leaves.filter((item) => item.status === 'Rejected').length} onDeleteRejectedLeaves={deleteRejectedLeaves} />
   if (active === 'account') page = <AccountPage user={user} onChangePassword={changeOwnPassword} />
   if (active === 'job-cards') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} carModels={carModels} onCreateCarModel={createCarModel} onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />
+  if (active === 'service-schedule' && user.role === 'admin') page = <ServiceSchedulePage carModels={carModels} />
   if (active === 'car-models' && user.role === 'admin') page = <CarModelsPage carModels={carModels} vehicles={vehicles} onSave={saveCarModel} onDelete={deleteCarModel} />
   if (active === 'vehicle-history') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} carModels={carModels} onCreateCarModel={createCarModel} isHistoryPage onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />
   return <div className="min-h-screen bg-ink text-white lg:flex"><Sidebar user={user} active={active} setActive={setActive} onSignOut={signOut} open={menuOpen} setOpen={setMenuOpen} /><div className="min-w-0 flex-1"><Header user={user} title={titles[active]} onMenu={() => setMenuOpen(true)} /><main className="mx-auto max-w-7xl p-4 pb-24 sm:p-8">{notice.message && active !== 'dashboard' && <div className={`mb-5 rounded-2xl border px-4 py-3 text-sm ${notice.type === 'error' ? 'border-red-300/20 bg-red-400/10 text-red-100' : 'border-lime/20 bg-lime/10 text-lime'}`}>{notice.message}</div>}{page}</main><div className="fixed bottom-4 right-4 hidden items-center gap-2 rounded-full border border-white/10 bg-panel/90 px-3 py-2 text-[11px] text-slate-400 shadow-xl sm:flex"><span className="h-2 w-2 rounded-full bg-lime" /> Asia/Kuala Lumpur</div></div></div>
