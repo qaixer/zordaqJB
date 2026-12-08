@@ -25,6 +25,7 @@ export function newJobCardDraft(staffId = '') {
     customer_name: '',
     customer_phone: '',
     customer_complaint: '',
+    mileage_km: '',
     check_in_date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()),
     status: 'Baru',
     notes: '',
