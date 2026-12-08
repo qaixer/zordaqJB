@@ -24,9 +24,10 @@ async function loadCounts() {
   return counts
 }
 
+// Admin: tab Edit + Import CSV. Staff: tab Edit sahaja.
 // Admin: import jadual servis dari CSV (tab "ProCare Data" dalam Google Sheet, File > Download > CSV).
 // Setiap model yang dipadankan: baris lama dipadam dan diganti dengan data CSV.
-export default function ServiceSchedulePage({ carModels = [] }) {
+export default function ServiceSchedulePage({ carModels = [], isAdmin = false }) {
   const [brand, setBrand] = useState('Proton')
   const [fileName, setFileName] = useState('')
   const [parsed, setParsed] = useState(null)
@@ -45,7 +46,7 @@ export default function ServiceSchedulePage({ carModels = [] }) {
     if (!isSupabaseConfigured) return
     try { setCounts(await loadCounts()) } catch (error) { setMessage({ type: 'error', text: error.message }) }
   }
-  useEffect(() => { refreshCounts() }, [])
+  useEffect(() => { if (isAdmin) refreshCounts() }, [isAdmin])
 
   async function chooseFile(event) {
     const file = event.target.files?.[0]
@@ -87,10 +88,10 @@ export default function ServiceSchedulePage({ carModels = [] }) {
     <Card>
       <h2 className="text-2xl font-black text-white">Service Schedule</h2>
       <p className="mt-1 max-w-2xl text-sm text-slate-500">Service items by mileage for each car model. Staff see these as suggestions in the job card.</p>
-      <div className="mt-4 inline-flex rounded-2xl border border-white/10 bg-ink/60 p-1">{tabs.map((t) => <button key={t.id} type="button" onClick={() => setTab(t.id)} className={`min-h-9 rounded-xl px-4 text-sm font-semibold transition ${tab === t.id ? 'bg-electric text-ink' : 'text-slate-300 hover:text-white'}`}>{t.label}</button>)}</div>
-      {tab === 'edit' && <div className="mt-5"><ServiceScheduleEditor carModels={carModels} /></div>}
+      {isAdmin && <div className="mt-4 inline-flex rounded-2xl border border-white/10 bg-ink/60 p-1">{tabs.map((t) => <button key={t.id} type="button" onClick={() => setTab(t.id)} className={`min-h-9 rounded-xl px-4 text-sm font-semibold transition ${tab === t.id ? 'bg-electric text-ink' : 'text-slate-300 hover:text-white'}`}>{t.label}</button>)}</div>}
+      {(tab === 'edit' || !isAdmin) && <div className="mt-5"><ServiceScheduleEditor carModels={carModels} /></div>}
     </Card>
-    {tab === 'import' && <><Card>
+    {isAdmin && tab === 'import' && <><Card>
       <h3 className="text-lg font-black text-white">Import CSV</h3>
       <p className="mt-1 max-w-2xl text-sm text-slate-500">Import service items by mileage from a CSV file (columns Model, Variant, Mileage (km), Tempoh (bulan), Item). Price, Service Labour, Service Tax and Grand Total rows are ignored. Importing a model replaces its existing schedule.</p>
       <div className="mt-5 grid gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]">
