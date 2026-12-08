@@ -89,7 +89,7 @@ export default function ServiceSchedulePage({ carModels = [], isAdmin = false })
       <h2 className="text-2xl font-black text-white">Service Schedule</h2>
       <p className="mt-1 max-w-2xl text-sm text-slate-500">Service items by mileage for each car model. Staff see these as suggestions in the job card.</p>
       {isAdmin && <div className="mt-4 inline-flex rounded-2xl border border-white/10 bg-ink/60 p-1">{tabs.map((t) => <button key={t.id} type="button" onClick={() => setTab(t.id)} className={`min-h-9 rounded-xl px-4 text-sm font-semibold transition ${tab === t.id ? 'bg-electric text-ink' : 'text-slate-300 hover:text-white'}`}>{t.label}</button>)}</div>}
-      {(tab === 'edit' || !isAdmin) && <div className="mt-5"><ServiceScheduleEditor carModels={carModels} /></div>}
+      {(tab === 'edit' || !isAdmin) && <div className="mt-5"><ServiceScheduleEditor carModels={carModels} isAdmin={isAdmin} /></div>}
     </Card>
     {isAdmin && tab === 'import' && <><Card>
       <h3 className="text-lg font-black text-white">Import CSV</h3>

@@ -20,8 +20,8 @@ function friendlyError(error) {
 }
 
 // Tab Edit: susun atur ikut ProCare (Model → Variant → Mileage → senarai item).
-// Admin & staff (RLS: semua pengguna log masuk; perubahan direkod dalam service_schedule_audit).
-export default function ServiceScheduleEditor({ carModels = [] }) {
+// Admin & staff. "Remove this mileage" admin sahaja (UI). (RLS: semua pengguna log masuk; perubahan direkod dalam service_schedule_audit).
+export default function ServiceScheduleEditor({ carModels = [], isAdmin = false }) {
   const brands = useMemo(() => [...new Set(carModels.map((m) => m.brand).filter(Boolean))].sort(), [carModels])
   const [brand, setBrand] = useState(() => (brands.includes('Proton') ? 'Proton' : brands[0] || ''))
   const models = useMemo(() => modelOptions(carModels, brand), [carModels, brand])
@@ -170,7 +170,7 @@ export default function ServiceScheduleEditor({ carModels = [] }) {
     {selectedCheckpoint && <div className="overflow-hidden rounded-2xl border border-white/10">
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white/[.05] px-4 py-3">
         <div className="min-w-0"><div className="break-words font-black text-white">{selectedVariant ? `${selectedVariant.brand} ${carModelName(selectedVariant)}` : ''}</div><div className="text-xs text-slate-400">{checkpointLabel(selectedCheckpoint)}</div></div>
-        {items.length > 0 && <button type="button" disabled={busy} onClick={() => setConfirm({ type: 'mileage', km: selectedCheckpoint.mileage_km })} className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-red-400/25 bg-red-500/10 px-3 text-xs font-bold text-red-200 hover:bg-red-500/20 disabled:opacity-50"><Trash2 size={14} /> Remove this mileage</button>}
+        {isAdmin && items.length > 0 && <button type="button" disabled={busy} onClick={() => setConfirm({ type: 'mileage', km: selectedCheckpoint.mileage_km })} className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-red-400/25 bg-red-500/10 px-3 text-xs font-bold text-red-200 hover:bg-red-500/20 disabled:opacity-50"><Trash2 size={14} /> Remove this mileage</button>}
       </div>
       <div className="grid grid-cols-[2.5rem_minmax(0,1fr)_auto] gap-2 border-b border-white/10 bg-white/[.02] px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-slate-500"><span>No.</span><span>Parts description</span><span className="text-right">Actions</span></div>
       {loading && <div className="px-4 py-6 text-center text-sm text-slate-500">Loading…</div>}
