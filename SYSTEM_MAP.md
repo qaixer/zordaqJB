@@ -3,7 +3,7 @@
 > Peta induk sistem. Letak fail yang SAMA dalam kedua-dua repo (workshop & payroll).
 > Bila ada table / function / edge function baru, kemas kini fail ini dalam KEDUA-DUA repo.
 > Disemak terus dari Supabase & Vercel pada 6 Dis 2026. Bahagian sempadan payroll & peta frontend disemak semula dari kod repo workshop pada 6 Dis 2026.
-> 8 Dis 2026: tambah `car_models`, `vehicle_model_audit` dan `vehicles.car_model_id` (migration `20261208090000_car_models.sql`, sudah di live). `20261208100000_car_models_trim_variant.sql` buang nama model yang berulang dalam variant. `20261208110000_car_models_admin_delete.sql` benarkan admin padam model yang sedang digunakan (kereta jadi NULL, audit simpan id lama sebagai NULL).
+> 8 Dis 2026: tambah `car_models`, `vehicle_model_audit` dan `vehicles.car_model_id` (migration `20261208090000_car_models.sql`, sudah di live). `20261208100000_car_models_trim_variant.sql` buang nama model yang berulang dalam variant. `20261208120000_seed_perodua_models.sql` seed 29 model/generasi Perodua. `20261208110000_car_models_admin_delete.sql` benarkan admin padam model yang sedang digunakan (kereta jadi NULL, audit simpan id lama sebagai NULL).
 
 ## 1. Gambaran keseluruhan
 
