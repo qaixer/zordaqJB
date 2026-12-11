@@ -149,6 +149,8 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/components/ServiceSuggestions.jsx` | Kad "Suggested service" dalam job card (editor + detail), butang tambah ke work items |
 | `src/components/ServiceSchedulePage.jsx` | Menu "Service Schedule": admin = tab Edit + Import CSV, staff = Edit sahaja |
 | `src/components/ServiceScheduleEditor.jsx` | Tab Edit gaya ProCare: Brand → Model → Variant → Mileage, tambah/edit/susun/padam item, tambah/padam mileage |
+| `src/components/DiagReferencePage.jsx` | Menu "Data Rujukan Diagnostik" (admin sahaja): senarai + tapis (model, kategori, status), tambah/edit, import CSV (masuk belum disahkan), butang Sahkan (update berasingan, hanya `verified_by`/`verified_at`), Nyahaktif/Aktifkan `diag_reference_data` |
+| `src/lib/diagReference.js` | Payload, status, tapisan, parse CSV data rujukan (padan car_models, kesan pendua) — ada test |
 | `src/components/CarModelPicker.jsx`, `ConfirmDialog.jsx` | Dropdown "Model kereta (disahkan)" + tambah model baru; dialog pengesahan dalam app |
 | `src/lib/geo.js`, `date.js`, `csv.js` | Jarak GPS, tarikh MYT, eksport CSV |
 | `src/lib/supabase.js` | Client Supabase (mod demo jika env kosong) |
