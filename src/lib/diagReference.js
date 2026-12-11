@@ -122,7 +122,11 @@ function modelLookup(carModels = []) {
   const map = new Map()
   const add = (key, item) => map.set(key, map.has(key) ? AMBIGUOUS : item)
   for (const item of carModels) {
-    if (item.is_active === false) continue
+    if (item.is_active === false) {
+      const inactiveKey = `inactive:${carModelKey(item.brand, item.model, stripModelFromVariant(item.model, item.variant))}`
+      if (!map.has(inactiveKey)) map.set(inactiveKey, item)
+      continue
+    }
     const variant = stripModelFromVariant(item.model, item.variant)
     add(carModelKey(item.brand, item.model, variant), item)
     add(`any:${carModelKey(item.brand, item.model, '')}`, item)
@@ -158,6 +162,7 @@ export function parseReferenceCsv(text, carModels = [], existing = []) {
           : models.get(carModelKey(brand, model, '')) || models.get(`any:${carModelKey(brand, model, '')}`)) || null
         const label = [brand, model, variant].filter(Boolean).join(' ')
         if (found === AMBIGUOUS) errors.push(variant ? `Model "${label}" sepadan dengan lebih dari satu Car Model; betulkan senarai Car Model dulu` : `Model "${label}" ada beberapa variant dalam Car Model; isi kolum variant`)
+        else if (!found && variant && models.has(`inactive:${carModelKey(brand, model, stripModelFromVariant(model, variant))}`)) errors.push(`Car Model "${label}" tidak aktif; aktifkan dulu dalam Car Model`)
         else if (!found) errors.push(`Model "${label}" tiada dalam senarai Car Model`)
         else carModel = found
       }
@@ -171,8 +176,8 @@ export function parseReferenceCsv(text, carModels = [], existing = []) {
       if (seen.has(key)) duplicate = true
       else seen.add(key)
     }
-    // line = nombor baris data (1 = baris pertama selepas header, baris kosong tidak dikira).
-    rows.push({ line: index + 1, payload, carModel, errors, duplicate })
+    // line = nombor baris dalam spreadsheet (header = 1). Tepat jika tiada baris kosong atau sel berbilang baris.
+    rows.push({ line: index + 2, payload, carModel, errors, duplicate })
   })
   return { rows }
 }

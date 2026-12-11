@@ -188,8 +188,8 @@ function ImportCard({ carModels, rows, loaded, onImported }) {
     {parsed?.error && <div className="mt-4 rounded-2xl bg-red-500/10 px-3 py-2 text-sm text-red-200">{parsed.error}</div>}
     {parsed?.rows && <div className="mt-4 grid gap-3">
       <div className="text-sm text-slate-300">{parsed.rows.length} baris dibaca · {ready.length} sedia diimport · {invalid.length} ada ralat · {duplicates.length} pendua</div>
-      {invalid.length > 0 && <div className="grid gap-1 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-xs text-red-100"><div className="font-semibold">Baris ini tidak akan diimport:</div>{invalid.slice(0, 30).map((row) => <div key={row.line} className="break-words">Baris data {row.line}: {row.errors.join('; ')}</div>)}{invalid.length > 30 && <div>…dan {invalid.length - 30} lagi</div>}</div>}
-      {duplicates.length > 0 && <div className="rounded-2xl border border-white/10 bg-white/[.03] p-3 text-xs text-slate-400">Pendua dilangkau: baris data {duplicates.map((row) => row.line).join(', ')}</div>}
+      {invalid.length > 0 && <div className="grid gap-1 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-xs text-red-100"><div className="font-semibold">Baris ini tidak akan diimport:</div>{invalid.slice(0, 30).map((row) => <div key={row.line} className="break-words">Baris {row.line}: {row.errors.join('; ')}</div>)}{invalid.length > 30 && <div>…dan {invalid.length - 30} lagi</div>}</div>}
+      {duplicates.length > 0 && <div className="rounded-2xl border border-white/10 bg-white/[.03] p-3 text-xs text-slate-400">Pendua dilangkau: baris {duplicates.map((row) => row.line).join(', ')}</div>}
       {!loaded && <div className="rounded-2xl border border-ember/30 bg-ember/10 p-3 text-xs text-ember">Senarai data sedia ada belum dimuat, jadi pendua belum boleh disemak. Tunggu, atau tekan refresh dalam tab Senarai.</div>}
       <Button disabled={busy || !ready.length || !isSupabaseConfigured || !loaded} onClick={runImport}>{busy ? 'Mengimport…' : `Import ${ready.length} baris`}</Button>
     </div>}
@@ -265,9 +265,11 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
     const result = await matchContent(query, row).select(COLUMNS)
     if (!result.error && result.data?.length && contentChanged(row, result.data[0])) {
       // Isi di database berbeza dari yang admin nampak: batalkan pengesahan tadi.
-      const undo = await supabase.from(TABLE).update({ verified_by: null, verified_at: null }).eq('id', row.id).eq('verified_by', user.id).eq('verified_at', result.data[0].verified_at).select('id, verified_by')
+      const undo = await supabase.from(TABLE).update({ verified_by: null, verified_at: null }).eq('id', row.id).eq('verified_by', user.id)
+      // Baca semula untuk pastikan pengesahan betul-betul hilang (update 0 baris tidak pulangkan ralat).
+      const after = await supabase.from(TABLE).select('verified_by').eq('id', row.id).maybeSingle()
       setBusy(false); setVerifying(null)
-      if (undo.error || (undo.data?.length && undo.data[0].verified_by)) {
+      if (undo.error || after.error || after.data?.verified_by === user.id) {
         setError(`AMARAN: baris "${row.item}" telah berubah sebelum disahkan, dan pengesahan gagal dibatalkan${undo.error ? ` (${undo.error.message})` : ''}. Tekan Edit pada baris itu dan simpan semula, atau Nyahaktif, supaya agent tidak guna data yang belum disemak.`)
       } else setError('Baris ini telah berubah sebelum disahkan. Pengesahan dibatalkan dan senarai dimuat semula, semak dan cuba lagi.')
       refresh()
