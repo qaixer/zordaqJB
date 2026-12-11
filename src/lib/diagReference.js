@@ -122,6 +122,7 @@ function modelLookup(carModels = []) {
   const map = new Map()
   const add = (key, item) => map.set(key, map.has(key) ? AMBIGUOUS : item)
   for (const item of carModels) {
+    if (item.is_active === false) continue
     const variant = stripModelFromVariant(item.model, item.variant)
     add(carModelKey(item.brand, item.model, variant), item)
     add(`any:${carModelKey(item.brand, item.model, '')}`, item)
@@ -170,7 +171,8 @@ export function parseReferenceCsv(text, carModels = [], existing = []) {
       if (seen.has(key)) duplicate = true
       else seen.add(key)
     }
-    rows.push({ line: index + 2, payload, carModel, errors, duplicate })
+    // line = nombor baris data (1 = baris pertama selepas header, baris kosong tidak dikira).
+    rows.push({ line: index + 1, payload, carModel, errors, duplicate })
   })
   return { rows }
 }

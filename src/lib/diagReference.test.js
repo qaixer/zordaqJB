@@ -67,7 +67,7 @@ test('CSV: padan model, tolak model tak dikenali, data umum dibenarkan, pendua d
   assert.equal(rows[4].duplicate, true)
   assert.ok(rows[5].errors.some((e) => e.includes('Sumber')))
   assert.equal(rows[6].duplicate, true)
-  assert.equal(rows[6].line, 8)
+  assert.equal(rows[6].line, 7)
 })
 
 test('CSV tanpa kolum wajib ditolak', () => {
@@ -100,4 +100,11 @@ test('formChanged: baris lama tidak dinormalkan tidak dikira berubah', () => {
   const seeded = { car_model_id: 'x70', engine_variant: '', category: 'voltan', item: 'MAP ', value: '5', unit: '', condition: null, source: 'S' }
   assert.equal(formChanged(seeded, { ...seeded }), false)
   assert.equal(formChanged(seeded, { ...seeded, value: '5.1' }), true)
+})
+
+test('CSV: model tidak aktif tidak dipadankan', () => {
+  const models = [{ id: 'old', brand: 'Proton', model: 'Saga', variant: 'BLM', is_active: false }, { id: 'new', brand: 'Proton', model: 'Saga', variant: 'VVT' }]
+  const { rows } = parseReferenceCsv('brand,model,variant,category,item,value,source\nProton,Saga,,torque,Plug,25,Manual\nProton,Saga,BLM,torque,Plug,25,Manual', models)
+  assert.equal(rows[0].payload.car_model_id, 'new')
+  assert.ok(rows[1].errors[0].includes('tiada dalam senarai'))
 })

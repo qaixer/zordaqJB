@@ -51,7 +51,8 @@ function ModelOptions({ carModels, keepId }) {
 }
 
 // Tapis update ikut isi yang admin nampak (optimistic check). Teks panjang tidak dimasukkan
-// dalam URL (had panjang URL gateway); ia disemak selepas update dengan contentChanged.
+// dalam URL (had panjang URL gateway); untuk baris begitu, baris dibaca semula dan dibanding
+// penuh sejurus sebelum update (lihat checkUnchanged). Semakan atomik penuh perlukan RPC.
 const URL_FILTER_MAX = 200
 function matchContent(query, row) {
   for (const field of CONTENT_FIELDS) {
@@ -59,6 +60,17 @@ function matchContent(query, row) {
     else if (String(row[field]).length <= URL_FILTER_MAX) query = query.eq(field, row[field])
   }
   return query
+}
+
+const hasLongField = (row) => CONTENT_FIELDS.some((field) => row[field] != null && String(row[field]).length > URL_FILTER_MAX)
+
+// Pulangkan null jika baris di database masih sama dengan `row`, atau mesej ralat.
+async function checkUnchanged(row) {
+  if (!hasLongField(row)) return null
+  const result = await supabase.from(TABLE).select(COLUMNS).eq('id', row.id).maybeSingle()
+  if (result.error) return result.error.message
+  if (!result.data || contentChanged(row, result.data)) return 'changed'
+  return null
 }
 
 // Semua baris (berperingkat, had 1000 baris setiap request).
@@ -176,8 +188,8 @@ function ImportCard({ carModels, rows, loaded, onImported }) {
     {parsed?.error && <div className="mt-4 rounded-2xl bg-red-500/10 px-3 py-2 text-sm text-red-200">{parsed.error}</div>}
     {parsed?.rows && <div className="mt-4 grid gap-3">
       <div className="text-sm text-slate-300">{parsed.rows.length} baris dibaca · {ready.length} sedia diimport · {invalid.length} ada ralat · {duplicates.length} pendua</div>
-      {invalid.length > 0 && <div className="grid gap-1 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-xs text-red-100"><div className="font-semibold">Baris ini tidak akan diimport:</div>{invalid.slice(0, 30).map((row) => <div key={row.line} className="break-words">Baris {row.line}: {row.errors.join('; ')}</div>)}{invalid.length > 30 && <div>…dan {invalid.length - 30} lagi</div>}</div>}
-      {duplicates.length > 0 && <div className="rounded-2xl border border-white/10 bg-white/[.03] p-3 text-xs text-slate-400">Pendua dilangkau: baris {duplicates.map((row) => row.line).join(', ')}</div>}
+      {invalid.length > 0 && <div className="grid gap-1 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-xs text-red-100"><div className="font-semibold">Baris ini tidak akan diimport:</div>{invalid.slice(0, 30).map((row) => <div key={row.line} className="break-words">Baris data {row.line}: {row.errors.join('; ')}</div>)}{invalid.length > 30 && <div>…dan {invalid.length - 30} lagi</div>}</div>}
+      {duplicates.length > 0 && <div className="rounded-2xl border border-white/10 bg-white/[.03] p-3 text-xs text-slate-400">Pendua dilangkau: baris data {duplicates.map((row) => row.line).join(', ')}</div>}
       {!loaded && <div className="rounded-2xl border border-ember/30 bg-ember/10 p-3 text-xs text-ember">Senarai data sedia ada belum dimuat, jadi pendua belum boleh disemak. Tunggu, atau tekan refresh dalam tab Senarai.</div>}
       <Button disabled={busy || !ready.length || !isSupabaseConfigured || !loaded} onClick={runImport}>{busy ? 'Mengimport…' : `Import ${ready.length} baris`}</Button>
     </div>}
@@ -223,6 +235,8 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
     if (original?.id) {
       if (!contentChanged(buildReferencePayload(original), payload)) return null
       // Hanya simpan jika baris di database masih sama seperti semasa borang dibuka.
+      const stale = await checkUnchanged(original)
+      if (stale) { refresh(); return { error: stale === 'changed' ? 'Baris ini telah diubah di tempat lain (atau tiada lagi). Senarai dimuat semula; tutup borang dan edit semula.' : stale } }
       const result = await matchContent(supabase.from(TABLE).update(payload).eq('id', original.id), original).select(COLUMNS)
       if (result.error) return { error: result.error.message }
       if (!result.data?.length) { refresh(); return { error: 'Baris ini telah diubah di tempat lain (atau tiada lagi). Senarai dimuat semula; tutup borang dan edit semula.' } }
@@ -240,13 +254,20 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
   async function confirmVerify() {
     const row = verifying
     setBusy(true); setError('')
+    const stale = await checkUnchanged(row)
+    if (stale) {
+      setBusy(false); setVerifying(null)
+      setError(stale === 'changed' ? 'Baris ini telah berubah. Senarai dimuat semula, semak dan cuba lagi.' : stale)
+      if (stale === 'changed') refresh()
+      return
+    }
     const query = supabase.from(TABLE).update({ verified_by: user.id, verified_at: new Date().toISOString() }).eq('id', row.id).eq('is_active', true).is('verified_by', null)
     const result = await matchContent(query, row).select(COLUMNS)
     if (!result.error && result.data?.length && contentChanged(row, result.data[0])) {
       // Isi di database berbeza dari yang admin nampak: batalkan pengesahan tadi.
-      const undo = await supabase.from(TABLE).update({ verified_by: null, verified_at: null }).eq('id', row.id).select('id, verified_by')
+      const undo = await supabase.from(TABLE).update({ verified_by: null, verified_at: null }).eq('id', row.id).eq('verified_by', user.id).eq('verified_at', result.data[0].verified_at).select('id, verified_by')
       setBusy(false); setVerifying(null)
-      if (undo.error || !undo.data?.length || undo.data[0].verified_by) {
+      if (undo.error || (undo.data?.length && undo.data[0].verified_by)) {
         setError(`AMARAN: baris "${row.item}" telah berubah sebelum disahkan, dan pengesahan gagal dibatalkan${undo.error ? ` (${undo.error.message})` : ''}. Tekan Edit pada baris itu dan simpan semula, atau Nyahaktif, supaya agent tidak guna data yang belum disemak.`)
       } else setError('Baris ini telah berubah sebelum disahkan. Pengesahan dibatalkan dan senarai dimuat semula, semak dan cuba lagi.')
       refresh()
@@ -258,9 +279,12 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
     replaceRow(result.data[0])
   }
 
+  // Nyahaktif kekalkan pengesahan (untuk rekod). Aktifkan semula kosongkan pengesahan supaya
+  // baris yang pernah dinyahaktif mesti disemak dan disahkan semula sebelum agent guna.
   async function setActive(row, isActive) {
     setError('')
-    const result = await supabase.from(TABLE).update({ is_active: isActive }).eq('id', row.id).select(COLUMNS)
+    const changes = isActive ? { is_active: true, verified_by: null, verified_at: null } : { is_active: false }
+    const result = await supabase.from(TABLE).update(changes).eq('id', row.id).select(COLUMNS)
     if (result.error) { setError(result.error.message); return }
     if (!result.data?.length) { setError('Baris tidak dijumpai. Tekan refresh.'); return }
     replaceRow(result.data[0])
@@ -269,7 +293,7 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
   const tabs = [{ id: 'list', label: 'Senarai' }, { id: 'import', label: 'Import CSV' }]
   return <div className="grid min-w-0 gap-5">
     <Card>
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-4"><div className="min-w-0"><span className="inline-flex items-center rounded-full bg-electric/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-electric">Admin</span><h2 className="mt-3 text-2xl font-black text-white">Data Rujukan Diagnostik</h2><p className="mt-1 max-w-2xl text-sm text-slate-500">Spec dari workshop manual untuk Pembantu Diagnostik AI. Agent hanya guna baris yang <b className="text-slate-300">disahkan</b> dan aktif. Edit isi baris yang disahkan akan batalkan pengesahannya.</p></div><Button onClick={() => setEditing({ ...blankForm })} disabled={!isSupabaseConfigured}><Plus size={16} /> Tambah</Button></div>
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-4"><div className="min-w-0"><span className="inline-flex items-center rounded-full bg-electric/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-electric">Admin</span><h2 className="mt-3 text-2xl font-black text-white">Data Rujukan Diagnostik</h2><p className="mt-1 max-w-2xl text-sm text-slate-500">Spec dari workshop manual untuk Pembantu Diagnostik AI. Agent hanya guna baris yang <b className="text-slate-300">disahkan</b> dan aktif. Edit isi baris yang disahkan, atau aktifkan semula baris tidak aktif, akan batalkan pengesahannya.</p></div><Button onClick={() => setEditing({ ...blankForm })} disabled={!isSupabaseConfigured}><Plus size={16} /> Tambah</Button></div>
       <div className="mt-4 inline-flex rounded-2xl border border-white/10 bg-ink/60 p-1">{tabs.map((t) => <button key={t.id} type="button" onClick={() => setTab(t.id)} className={`min-h-9 rounded-xl px-4 text-sm font-semibold transition ${tab === t.id ? 'bg-electric text-ink' : 'text-slate-300 hover:text-white'}`}>{t.label}</button>)}</div>
       {!isSupabaseConfigured && <div className="mt-4 rounded-2xl border border-ember/30 bg-ember/10 p-3 text-sm text-ember">Halaman ini perlukan sambungan Supabase (tiada mod demo).</div>}
       {error && <div className="mt-4 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
