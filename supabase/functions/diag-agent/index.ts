@@ -33,7 +33,7 @@ const USD_TO_MYR = 4.15; // anggaran (plan 10 Dis 2026), untuk paparan sahaja
 const OPEN_STATUSES = ["buka", "menunggu_ujian"];
 const MAX_INPUT_CHARS = 3000;
 // Had masa satu giliran Claude (bawah had wall-clock edge function), dan kunci sesi lebih panjang darinya.
-const TURN_BUDGET_MS = 110_000;
+const TURN_BUDGET_MS = 100_000;
 const LOCK_SECONDS = 200;
 
 const HELP = [
@@ -136,8 +136,12 @@ async function setActiveCase(db: SupabaseClient, telegramUserId: number, caseId:
   });
 }
 
-async function releaseLock(db: SupabaseClient, telegramUserId: number) {
-  await db.from("diag_telegram_sessions").update({ busy_until: null }).eq("telegram_user_id", telegramUserId);
+// Lepas kunci hanya jika ia masih kunci kita (token = nilai busy_until semasa claim).
+async function releaseLock(db: SupabaseClient, telegramUserId: number, token: string) {
+  await db.from("diag_telegram_sessions").update({ busy_until: null }).eq("telegram_user_id", telegramUserId).eq(
+    "busy_until",
+    token,
+  );
 }
 
 async function monthCost(db: SupabaseClient): Promise<number> {
@@ -182,15 +186,20 @@ function describeError(error: unknown): string {
   if (error instanceof Anthropic.APIError) {
     const status = error.status;
     const msg = String(error.message ?? "");
+    if (error instanceof Anthropic.APIConnectionTimeoutError) {
+      return "Claude lambat menjawab (timeout). Cuba lagi sekejap lagi.";
+    }
     if (status === undefined) return "Tak dapat hubungi Claude API (rangkaian). Cuba lagi sekejap lagi.";
     if (status === 401) return "API key Claude tidak sah (secret DIAG_ANTHROPIC_API_KEY). Paan perlu semak di Supabase secrets.";
     if (status === 403) return "Claude API tolak akses (403). Semak kebenaran API key di Claude Console.";
     if (status === 429) {
       return "Had Claude Console dicapai (429: had kadar atau had perbelanjaan bulanan). Semak Limits di Claude Console.";
     }
-    if (status === 400 && /credit|billing|balance|spend|limit/i.test(msg)) {
-      return "Kredit Claude API habis atau had bajet bulanan dicapai. Tambah kredit atau naikkan had di Claude Console.";
+    const errorType = String((error.error as { error?: { type?: string } } | undefined)?.error?.type ?? "");
+    if (errorType === "billing_error" || /credit balance|usage limits?|spend limit/i.test(msg)) {
+      return "Kredit Claude API habis atau had perbelanjaan bulanan Claude Console dicapai. Tambah kredit atau naikkan had di Claude Console.";
     }
+    if (errorType === "overloaded_error" || status === 529) return "Claude sedang sibuk (overloaded). Cuba lagi sekejap lagi.";
     if (status >= 500) return `Server Claude sedang bermasalah (${status}). Cuba lagi sekejap lagi.`;
     return `Ralat Claude API (${status}): ${msg.slice(0, 200)}`;
   }
@@ -285,13 +294,18 @@ async function agentReply(
     return;
   }
 
+  let userMessageId: string | null = null;
   if (logUser) {
-    await logMessage(db, {
+    userMessageId = await logMessage(db, {
       case_id: caseRow.id,
       telegram_user_id: actor.telegramUserId,
       role: "user",
       content: userText,
     });
+    if (!userMessageId) {
+      await send(chatId, "❌ Mesej tidak dapat direkod (ralat pangkalan data). Cuba hantar semula.");
+      return;
+    }
   }
   const fresh = (await loadCase(db, caseRow.id)) ?? caseRow;
   await tg("sendChatAction", { chat_id: chatId, action: "typing" });
@@ -304,7 +318,7 @@ async function agentReply(
       caseRow: fresh,
       actor,
       userText,
-      userLogged: logUser,
+      userMessageId,
       maxMessages: MAX_MESSAGES,
       meter,
       deadline: Date.now() + TURN_BUDGET_MS,
@@ -314,7 +328,12 @@ async function agentReply(
     console.error(`Agent gagal: ${scrub(error instanceof Error ? error.message : String(error))}`);
     // Kos pusingan yang sudah berjalan tetap direkod supaya had bajet tepat.
     await logMeter(db, fresh.id, actor, meter, reason);
-    await send(chatId, `❌ ${reason}${logUser ? "\nMesej anda sudah direkod. Cuba hantar semula bila sedia." : ""}`);
+    const saved = meter.saved.length
+      ? `\nSudah disimpan sebelum ralat: ${meter.saved.join(", ")}. Jangan hantar semula keputusan yang sama; taip "teruskan" untuk sambung.`
+      : logUser
+      ? "\nMesej anda sudah direkod. Cuba hantar semula bila sedia."
+      : "\nTaip maklumat kes untuk sambung.";
+    await send(chatId, `❌ ${reason}${saved}`);
     return;
   }
 
@@ -514,12 +533,17 @@ async function cancelCase(db: SupabaseClient, chatId: number, actor: Actor, args
     await send(chatId, "Tiada kes terbuka yang aktif.");
     return;
   }
-  const { error } = await db.from("diag_cases").update({ status: "batal" }).eq("id", c.id).in(
+  const { data: changed, error } = await db.from("diag_cases").update({ status: "batal" }).eq("id", c.id).in(
     "status",
     OPEN_STATUSES,
-  );
+  ).select("id");
   if (error) {
     await send(chatId, `❌ Gagal batal: ${error.message}`);
+    return;
+  }
+  if (!changed?.length) {
+    const now = await loadCase(db, c.id);
+    await send(chatId, `Kes ${now ? caseLabel(now) : c.plate_no} tidak dibatalkan kerana statusnya sudah berubah.`);
     return;
   }
   await logMessage(db, {
@@ -640,12 +664,12 @@ async function handleMessage(db: SupabaseClient, msg: TgMessage) {
     return;
   }
 
-  const { data: claimed, error: claimError } = await db.rpc("diag_session_claim", {
+  const { data: lockToken, error: claimError } = await db.rpc("diag_session_claim", {
     p_telegram_user_id: actor.telegramUserId,
     p_seconds: LOCK_SECONDS,
   });
   if (claimError) throw new Error(`Gagal ambil kunci sesi: ${claimError.message}`);
-  if (!claimed) {
+  if (!lockToken) {
     await send(chatId, "⏳ Mesej sebelum ini masih diproses. Tunggu jawapan, kemudian hantar semula.");
     return;
   }
@@ -726,7 +750,7 @@ async function handleMessage(db: SupabaseClient, msg: TgMessage) {
         await send(chatId, `Arahan tidak dikenali.\n\n${HELP}`);
     }
   } finally {
-    await releaseLock(db, actor.telegramUserId);
+    await releaseLock(db, actor.telegramUserId, String(lockToken));
   }
 }
 

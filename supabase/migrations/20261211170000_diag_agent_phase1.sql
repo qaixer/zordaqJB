@@ -495,25 +495,30 @@ as $$
 $$;
 
 -- 12) Kunci sesi: satu mesej diproses pada satu masa untuk setiap akaun Telegram -----------
--- Pulang true jika kunci berjaya diambil. Kunci luput sendiri selepas p_seconds.
+-- Pulang nilai busy_until (token kunci) jika kunci berjaya diambil, null jika sedang dipegang.
+-- Edge function lepaskan kunci dengan syarat busy_until masih sama dengan token ini, supaya
+-- kunci orang lain (selepas kunci lama luput) tidak terlepas. Kunci luput sendiri selepas p_seconds.
 create or replace function public.diag_session_claim(p_telegram_user_id bigint, p_seconds integer default 180)
-returns boolean
+returns timestamptz
 language plpgsql
 security invoker
 set search_path = public
 as $$
+declare
+  v_until timestamptz;
 begin
   insert into public.diag_telegram_sessions (telegram_user_id)
   values (p_telegram_user_id)
   on conflict (telegram_user_id) do nothing;
 
   update public.diag_telegram_sessions
-  set busy_until = now() + make_interval(secs => greatest(coalesce(p_seconds, 180), 10)),
+  set busy_until = clock_timestamp() + make_interval(secs => greatest(coalesce(p_seconds, 180), 10)),
       updated_at = now()
   where telegram_user_id = p_telegram_user_id
-    and (busy_until is null or busy_until < now());
+    and (busy_until is null or busy_until < now())
+  returning busy_until into v_until;
 
-  return found;
+  return v_until;
 end;
 $$;
 

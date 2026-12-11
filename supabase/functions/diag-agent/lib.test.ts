@@ -9,6 +9,7 @@ import {
   parseClose,
   parseCommand,
   responseCost,
+  variantConfirmed,
 } from "./lib.ts";
 
 Deno.test("parseCommand", () => {
@@ -50,12 +51,12 @@ Deno.test("costUsd sonnet 5.5 and haiku", () => {
 });
 
 Deno.test("findUnsourcedSpecs flags numbers not in corpus", () => {
-  const corpus = 'rujukan: {"item":"Battery voltage","value":"13.5-14.8","unit":"V"}\nuser: bateri 12.1 V';
+  const corpus = "13.5-14.8 V engine running\nuser: bateri 12.1 V";
   assertEquals(findUnsourcedSpecs("Jangkaan 13.5-14.8 V. Anda ukur 12.1V.", corpus), []);
   assertEquals(findUnsourcedSpecs("Rintangan coil sepatutnya 0.5-1.0 Ω dan torque 25 Nm", corpus), ["0.5-1.0 Ω", "25 Nm"]);
   assertEquals(findUnsourcedSpecs("Tekanan minyak 350 kPa", ""), ["350 kPa"]);
   assertEquals(findUnsourcedSpecs("Langkah 1 dan 2", ""), []);
-  assertEquals(findUnsourcedSpecs("Volt 12,1 V", "12.1"), []);
+  assertEquals(findUnsourcedSpecs("Volt 12,1 V", "12.1 V"), []);
 });
 
 Deno.test("extractDtcs", () => {
@@ -94,4 +95,31 @@ Deno.test("responseCost sums fallback iterations", () => {
   };
   assertEquals(responseCost("claude-sonnet-5-5", "claude-sonnet-5", usage).cost, 4);
   assertEquals(responseCost("claude-sonnet-5-5", "claude-sonnet-5-5", { input_tokens: 1_000_000, output_tokens: 0 }).cost, 2);
+});
+
+Deno.test("unit-aware guard: digits from DTC, plate or variant do not validate specs", () => {
+  const typed = "X70 1.5 TGDi, P0300, misfire silinder 3, plat WXX1234";
+  assertEquals(findUnsourcedSpecs("semak pin 3, bekalan 1.5 V, tekanan 300 kPa", typed), [
+    "1.5 V",
+    "300 kPa",
+    "pin 3",
+  ]);
+  assertEquals(findUnsourcedSpecs("bekalan 12.1 V", "bateri 12.1 volt"), []);
+  assertEquals(findUnsourcedSpecs("idle 1,500 rpm", "1500 rpm"), []);
+  assertEquals(findUnsourcedSpecs("antara 0.5 dan 1.0 Ω", "0.5-1.0 ohm"), []);
+  assertEquals(findUnsourcedSpecs("pin 3 dan 4", "Pin 3: signal"), ["pin 3 dan 4"]);
+  assertEquals(findUnsourcedSpecs("tekanan 980 mbar, MAF 4 g/s, timing 10°", ""), ["980 mbar", "4 g/s", "10°"]);
+});
+
+Deno.test("numbersSubset is unit-aware", () => {
+  assertEquals(numbersSubset("2000 V", "13.5-14.8 V at 2000 rpm"), false);
+  assertEquals(numbersSubset("13.5-14.8 V", "13.5-14.8 V at 2000 rpm"), true);
+});
+
+Deno.test("variantConfirmed", () => {
+  assertEquals(variantConfirmed("1.8 TGDi", "kereta ni 1.5 TGDi", null), false);
+  assertEquals(variantConfirmed("1.8 TGDi", "enjin 1.8", null), true);
+  assertEquals(variantConfirmed("1.5 TGDi (JLH-3G15TD)", "", "1.5 TGDi AWD"), true);
+  assertEquals(variantConfirmed("1.8 TGDi", "mileage 11.8k", null), false);
+  assertEquals(variantConfirmed("3G15", "enjin 3g15", null), true);
 });

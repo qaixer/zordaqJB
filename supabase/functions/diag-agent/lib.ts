@@ -153,45 +153,95 @@ export function chunkText(text: string, max = 3800): string[] {
 
 // Nombor teknikal berunit (dan nombor pin) dalam teks agent yang TIDAK muncul dalam sumber yang
 // dibenarkan. Jaring keselamatan untuk Rule 3: nombor seperti ini mungkin dari ingatan model.
+// Padanan ikut PASANGAN nombor+unit (13.5 V hanya disahkan oleh 13.5 V dalam sumber, bukan oleh
+// "1.5 TGDi" atau "P0300"); nombor pin hanya disahkan oleh nombor pin dalam sumber.
 // corpus MESTI hanya mengandungi: nilai baris rujukan disahkan + teks yang juruteknik taip sendiri.
-// Jangan masukkan konteks kes (tarikh, plat, id, kiraan mesej) atau teks yang model tulis.
 // Had: warna wayar dan part number tidak dapat dikesan di sini (dikawal oleh arahan sistem).
-const UNIT = String.raw`(?:volts?|mV|kV|V|mA|A|kΩ|MΩ|Ω|k?ohms?|kgf\s?[·.-]?\s?m|lb[\s·.-]?ft|N\s?[·.-]?\s?m|Nm|kPa|MPa|bar|psi|kHz|Hz|ms|rpm|°\s?[CF]|mm|%)`;
-const NUM = String.raw`(\d+(?:[.,]\d+)?)`;
+const UNIT = String.raw`(?:volts?|mbar|mV|kV|V|mA|A|kΩ|MΩ|Ω|k?ohms?|kgf\s?[·.-]?\s?m|lb[\s·.-]?ft|N\s?[·.-]?\s?m|Nm|kPa|MPa|bar|psi|kHz|Hz|ms|rpm|g\/s|°\s?[CF]|°|mm|%)`;
+const NUM = String.raw`(\d{1,3}(?:,\d{3})+(?![\d,])|\d+(?:[.,]\d+)?)`;
+const RANGE_SEP = String.raw`(?:-|–|~|to|hingga|sampai|dan|and)`;
 const SPEC_RE = new RegExp(
-  String.raw`${NUM}(?:\s*(?:-|–|~|to|hingga|sampai)\s*${NUM})?\s*(${UNIT})(?![A-Za-z])`,
+  String.raw`${NUM}(?:\s*${RANGE_SEP}\s*${NUM})?\s*(${UNIT})(?![A-Za-z])`,
   "gi",
 );
-const PIN_RE = /\bpin\s*(?:no\.?\s*|#\s*)?(\d+)/gi;
+const PIN_RE = /\b(?:pin|kaki|terminal)\s*(?:no\.?\s*|#\s*)?(\d+(?:\s*(?:,|dan|and|&|\/|-)\s*\d+)*)/gi;
 
 function canonNumber(value: string): string {
-  const n = Number(value.replace(",", "."));
+  const raw = /^\d{1,3}(,\d{3})+$/.test(value) ? value.replace(/,/g, "") : value.replace(",", ".");
+  const n = Number(raw);
   return Number.isFinite(n) ? String(n) : value;
+}
+
+function canonUnit(unit: string): string {
+  const u = unit.toLowerCase().replace(/[\s·.-]/g, "");
+  if (u === "volt" || u === "volts") return "v";
+  if (u === "ohm" || u === "ohms") return "ω";
+  if (u === "kohm" || u === "kohms") return "kω";
+  if (u === "°c" || u === "°f" || u === "°") return u;
+  return u;
+}
+
+type SpecHit = { text: string; pairs: string[] };
+
+function specHits(text: string): SpecHit[] {
+  const hits: SpecHit[] = [];
+  for (const m of String(text ?? "").matchAll(SPEC_RE)) {
+    const unit = canonUnit(m[3]);
+    const nums = [m[1], m[2]].filter(Boolean) as string[];
+    hits.push({ text: m[0].trim(), pairs: nums.map((n) => `${canonNumber(n)}|${unit}`) });
+  }
+  return hits;
+}
+
+function pinHits(text: string): SpecHit[] {
+  const hits: SpecHit[] = [];
+  for (const m of String(text ?? "").matchAll(PIN_RE)) {
+    const nums = m[1].match(/\d+/g) ?? [];
+    hits.push({ text: m[0].trim(), pairs: nums.map((n) => `${canonNumber(n)}|pin`) });
+  }
+  return hits;
+}
+
+function knownPairs(corpus: string): Set<string> {
+  const set = new Set<string>();
+  for (const h of [...specHits(corpus), ...pinHits(corpus)]) for (const p of h.pairs) set.add(p);
+  return set;
 }
 
 export function numbersIn(text: string): Set<string> {
   const set = new Set<string>();
-  for (const m of String(text ?? "").matchAll(/\d+(?:[.,]\d+)?/g)) set.add(canonNumber(m[0]));
+  for (const m of String(text ?? "").matchAll(/\d{1,3}(?:,\d{3})+(?![\d,])|\d+(?:[.,]\d+)?/g)) {
+    set.add(canonNumber(m[0]));
+  }
   return set;
 }
 
 export function findUnsourcedSpecs(text: string, corpus: string): string[] {
-  const known = numbersIn(corpus);
+  const known = knownPairs(corpus);
   const flagged: string[] = [];
-  for (const m of String(text ?? "").matchAll(SPEC_RE)) {
-    const nums = [m[1], m[2]].filter(Boolean) as string[];
-    if (nums.some((n) => !known.has(canonNumber(n)))) flagged.push(m[0].trim());
-  }
-  for (const m of String(text ?? "").matchAll(PIN_RE)) {
-    if (!known.has(canonNumber(m[1]))) flagged.push(m[0].trim());
+  for (const h of [...specHits(text), ...pinHits(text)]) {
+    if (h.pairs.some((p) => !known.has(p))) flagged.push(h.text);
   }
   return [...new Set(flagged)];
 }
 
-// Semua nombor dalam `text` ada dalam `source`? (untuk expected lawan nilai baris rujukan)
+// Nilai jangkaan (expected) sepadan dengan baris rujukan? Pasangan nombor+unit mesti ada dalam
+// rujukan, dan nombor tanpa unit mesti ada dalam rujukan.
 export function numbersSubset(text: string, source: string): boolean {
+  if (findUnsourcedSpecs(text, source).length) return false;
   const allowed = numbersIn(source);
   return [...numbersIn(text)].every((n) => allowed.has(n));
+}
+
+// Varian enjin yang model mahu simpan mesti datang dari juruteknik (atau rekod car_models):
+// saiz enjin (contoh 1.8) atau teks varian mesti ada dalam teks juruteknik / rekod.
+export function variantConfirmed(variant: string, technicianText: string, recordVariant: string | null): boolean {
+  const v = String(variant ?? "").trim();
+  if (!v) return true;
+  const cc = v.match(/\d\.\d/)?.[0];
+  const sources = [technicianText, recordVariant ?? ""].join("\n").toLowerCase();
+  if (cc) return new RegExp(String.raw`(^|[^\d.])${cc.replace(".", "\\.")}(?![\d])`).test(sources);
+  return sources.includes(v.toLowerCase());
 }
 
 // Kod DTC (P/B/C/U + 4 aksara hex) dari teks bebas, huruf besar, tanpa pendua.
