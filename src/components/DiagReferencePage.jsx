@@ -6,7 +6,7 @@ import { carModelFullName, groupCarModels } from '../lib/carModels'
 import { downloadCsv } from '../lib/csv'
 import { formatDate, formatTime } from '../lib/date'
 import {
-  CONTENT_FIELDS, REFERENCE_CATEGORIES, STATUS_LABELS, buildReferencePayload, contentChanged, filterReferences,
+  CONTENT_FIELDS, REFERENCE_CATEGORIES, STATUS_LABELS, buildReferencePayload, contentChanged, filterReferences, formChanged,
   parseReferenceCsv, referenceCsvTemplate, referenceStatus, validateReferencePayload,
 } from '../lib/diagReference'
 
@@ -46,8 +46,19 @@ function StatusBadge({ row }) {
 
 function ModelOptions({ carModels, keepId }) {
   return groupCarModels(carModels, '', keepId).map((brand) => <optgroup key={brand.brand} label={brand.brand}>
-    {brand.models.flatMap((model) => model.items).map((item) => <option key={item.id} value={item.id}>{carModelFullName(item)}{item.is_active === false ? ' (tidak aktif)' : ''}</option>)}
+    {brand.models.flatMap((model) => model.items).map((item) => <option key={item.id} value={item.id}>{carModelFullName(item)}{item.is_active === false || item._inactive ? ' (tidak aktif)' : ''}</option>)}
   </optgroup>)
+}
+
+// Tapis update ikut isi yang admin nampak (optimistic check). Teks panjang tidak dimasukkan
+// dalam URL (had panjang URL gateway); ia disemak selepas update dengan contentChanged.
+const URL_FILTER_MAX = 200
+function matchContent(query, row) {
+  for (const field of CONTENT_FIELDS) {
+    if (row[field] == null) query = query.is(field, null)
+    else if (String(row[field]).length <= URL_FILTER_MAX) query = query.eq(field, row[field])
+  }
+  return query
 }
 
 // Semua baris (berperingkat, had 1000 baris setiap request).
@@ -74,7 +85,7 @@ function ReferenceForm({ initial, carModels, onClose, onSave }) {
   const [error, setError] = useState('')
   const isNew = !initial?.id
   const wasVerified = !isNew && Boolean(initial.verified_by)
-  const willUnverify = wasVerified && contentChanged(initial, buildReferencePayload(form))
+  const willUnverify = wasVerified && formChanged(initial, form)
   const set = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }))
 
   async function submit(event) {
@@ -114,7 +125,7 @@ function ReferenceForm({ initial, carModels, onClose, onSave }) {
   </div>
 }
 
-function ImportCard({ carModels, rows, onImported }) {
+function ImportCard({ carModels, rows, loaded, onImported }) {
   const [fileName, setFileName] = useState('')
   const [parsed, setParsed] = useState(null)
   const [text, setText] = useState('')
@@ -138,7 +149,7 @@ function ImportCard({ carModels, rows, onImported }) {
   }
 
   async function runImport() {
-    if (!ready.length || !isSupabaseConfigured) return
+    if (!ready.length || !isSupabaseConfigured || !loaded) return
     setBusy(true); setMessage(null)
     const inserted = []
     try {
@@ -167,7 +178,8 @@ function ImportCard({ carModels, rows, onImported }) {
       <div className="text-sm text-slate-300">{parsed.rows.length} baris dibaca · {ready.length} sedia diimport · {invalid.length} ada ralat · {duplicates.length} pendua</div>
       {invalid.length > 0 && <div className="grid gap-1 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-xs text-red-100"><div className="font-semibold">Baris ini tidak akan diimport:</div>{invalid.slice(0, 30).map((row) => <div key={row.line} className="break-words">Baris {row.line}: {row.errors.join('; ')}</div>)}{invalid.length > 30 && <div>…dan {invalid.length - 30} lagi</div>}</div>}
       {duplicates.length > 0 && <div className="rounded-2xl border border-white/10 bg-white/[.03] p-3 text-xs text-slate-400">Pendua dilangkau: baris {duplicates.map((row) => row.line).join(', ')}</div>}
-      <Button disabled={busy || !ready.length || !isSupabaseConfigured} onClick={runImport}>{busy ? 'Mengimport…' : `Import ${ready.length} baris`}</Button>
+      {!loaded && <div className="rounded-2xl border border-ember/30 bg-ember/10 p-3 text-xs text-ember">Senarai data sedia ada belum dimuat, jadi pendua belum boleh disemak. Tunggu, atau tekan refresh dalam tab Senarai.</div>}
+      <Button disabled={busy || !ready.length || !isSupabaseConfigured || !loaded} onClick={runImport}>{busy ? 'Mengimport…' : `Import ${ready.length} baris`}</Button>
     </div>}
   </Card>
 }
@@ -175,6 +187,7 @@ function ImportCard({ carModels, rows, onImported }) {
 export default function DiagReferencePage({ user, users = [], carModels = [] }) {
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(false)
+  const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
   const [filters, setFilters] = useState({ carModelId: 'all', category: 'all', status: 'all', query: '' })
   const [tab, setTab] = useState('list')
@@ -185,13 +198,18 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
   const modelsById = useMemo(() => new Map(carModels.map((item) => [item.id, item])), [carModels])
   const usersById = useMemo(() => new Map(users.map((item) => [item.id, item])), [users])
   const filtered = useMemo(() => filterReferences(rows, filters), [rows, filters])
+  // Dropdown tapis: model tidak aktif yang masih ada data rujukan tetap boleh dipilih.
+  const filterModels = useMemo(() => {
+    const used = new Set(rows.map((row) => row.car_model_id).filter(Boolean))
+    return carModels.map((item) => item.is_active === false && used.has(item.id) ? { ...item, is_active: true, _inactive: true } : item)
+  }, [carModels, rows])
   const counts = useMemo(() => rows.reduce((all, row) => ({ ...all, [referenceStatus(row)]: (all[referenceStatus(row)] || 0) + 1 }), {}), [rows])
   const setFilter = (key) => (event) => setFilters((prev) => ({ ...prev, [key]: event.target.value }))
 
   async function refresh() {
     if (!isSupabaseConfigured) return
     setLoading(true); setError('')
-    try { setRows(await loadAll()) } catch (err) { setError(err.message) }
+    try { setRows(await loadAll()); setLoaded(true) } catch (err) { setError(err.message); setLoaded(false) }
     setLoading(false)
   }
   useEffect(() => { refresh() }, [])
@@ -203,10 +221,11 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
   async function saveReference(original, payload) {
     if (!isSupabaseConfigured) return { error: 'Supabase belum disambung.' }
     if (original?.id) {
-      if (!contentChanged(original, payload)) return null
-      const result = await supabase.from(TABLE).update(payload).eq('id', original.id).select(COLUMNS)
+      if (!contentChanged(buildReferencePayload(original), payload)) return null
+      // Hanya simpan jika baris di database masih sama seperti semasa borang dibuka.
+      const result = await matchContent(supabase.from(TABLE).update(payload).eq('id', original.id), original).select(COLUMNS)
       if (result.error) return { error: result.error.message }
-      if (!result.data?.length) return { error: 'Baris tidak dijumpai. Tekan refresh dan cuba lagi.' }
+      if (!result.data?.length) { refresh(); return { error: 'Baris ini telah diubah di tempat lain (atau tiada lagi). Senarai dimuat semula; tutup borang dan edit semula.' } }
       replaceRow(result.data[0])
       return null
     }
@@ -221,13 +240,8 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
   async function confirmVerify() {
     const row = verifying
     setBusy(true); setError('')
-    let query = supabase.from(TABLE).update({ verified_by: user.id, verified_at: new Date().toISOString() }).eq('id', row.id).eq('is_active', true).is('verified_by', null)
-    // Teks sangat panjang (pinout/prosedur) tidak dimasukkan dalam URL; ia disemak selepas update di bawah.
-    for (const field of CONTENT_FIELDS) {
-      if (row[field] == null) query = query.is(field, null)
-      else if (String(row[field]).length <= 1500) query = query.eq(field, row[field])
-    }
-    const result = await query.select(COLUMNS)
+    const query = supabase.from(TABLE).update({ verified_by: user.id, verified_at: new Date().toISOString() }).eq('id', row.id).eq('is_active', true).is('verified_by', null)
+    const result = await matchContent(query, row).select(COLUMNS)
     if (!result.error && result.data?.length && contentChanged(row, result.data[0])) {
       // Isi di database berbeza dari yang admin nampak: batalkan pengesahan tadi.
       const undo = await supabase.from(TABLE).update({ verified_by: null, verified_at: null }).eq('id', row.id).select('id, verified_by')
@@ -261,12 +275,12 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
       {error && <div className="mt-4 rounded-2xl border border-red-300/20 bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
     </Card>
 
-    {tab === 'import' && <ImportCard carModels={carModels} rows={rows} onImported={(inserted) => setRows((prev) => [...inserted, ...prev])} />}
+    {tab === 'import' && <ImportCard carModels={carModels} rows={rows} loaded={loaded} onImported={(inserted) => setRows((prev) => [...inserted, ...prev])} />}
 
     {tab === 'list' && <Card>
       <div className="grid min-w-0 gap-3 md:grid-cols-[minmax(0,1fr)_14rem_10rem_11rem]">
         <div className="relative min-w-0"><Search className="absolute left-3 top-3.5 text-slate-500" size={17} /><input value={filters.query} onChange={setFilter('query')} placeholder="Cari item, nilai, sumber" className={`${inputClass} pl-10`} /></div>
-        <select value={filters.carModelId} onChange={setFilter('carModelId')} className={inputClass} aria-label="Tapis model"><option value="all">Semua model</option><option value="none">Umum (tiada model)</option><ModelOptions carModels={carModels} keepId={filters.carModelId} /></select>
+        <select value={filters.carModelId} onChange={setFilter('carModelId')} className={inputClass} aria-label="Tapis model"><option value="all">Semua model</option><option value="none">Umum (tiada model)</option><ModelOptions carModels={filterModels} keepId={filters.carModelId} /></select>
         <select value={filters.category} onChange={setFilter('category')} className={inputClass} aria-label="Tapis kategori"><option value="all">Semua kategori</option>{REFERENCE_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}</select>
         <select value={filters.status} onChange={setFilter('status')} className={inputClass} aria-label="Tapis status"><option value="all">Semua status</option>{Object.entries(STATUS_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
       </div>

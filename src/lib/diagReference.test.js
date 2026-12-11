@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildReferencePayload, contentChanged, filterReferences, parseReferenceCsv, referenceStatus, validateReferencePayload } from './diagReference.js'
+import { buildReferencePayload, contentChanged, filterReferences, formChanged, referenceCsvTemplate, parseReferenceCsv, referenceStatus, validateReferencePayload } from './diagReference.js'
 
 const carModels = [
   { id: 'x70', brand: 'Proton', model: 'X70', variant: '1.8 TGDi' },
@@ -15,7 +15,7 @@ test('status ikut is_active dan verified_by', () => {
 
 test('payload: medan pilihan kosong jadi null, kategori huruf kecil, value berbilang baris kekal', () => {
   const payload = buildReferencePayload({ category: ' Voltan ', item: ' MAP  supply ', value: 'Pin 1: 5V\r\n  Pin 2: GND ', unit: '', condition: '  ', source: 'Manual X70 ms 12', engine_variant: '' })
-  assert.deepEqual(payload, { car_model_id: null, engine_variant: null, category: 'voltan', item: 'MAP supply', value: 'Pin 1: 5V\nPin 2: GND', unit: null, condition: null, source: 'Manual X70 ms 12' })
+  assert.deepEqual(payload, { car_model_id: null, engine_variant: null, category: 'voltan', item: 'MAP supply', value: 'Pin 1: 5V\n  Pin 2: GND', unit: null, condition: null, source: 'Manual X70 ms 12' })
   assert.deepEqual(validateReferencePayload(payload), [])
 })
 
@@ -80,4 +80,24 @@ test('CSV: model samar (variant sama selepas buang nama model) ditolak', () => {
   const { rows } = parseReferenceCsv('brand,model,variant,category,item,value,source\nProton,X50,1.5 TGDi,torque,Plug,25,Manual', models)
   assert.equal(rows[0].payload.car_model_id, null)
   assert.ok(rows[0].errors[0].includes('lebih dari satu'))
+})
+
+test('CSV: variant kosong padan brand+model jika hanya satu, samar jika banyak', () => {
+  const models = [...carModels, { id: 'x70b', brand: 'Proton', model: 'X70', variant: '1.5 TGDi' }]
+  const csv = 'brand,model,variant,category,item,value,source\nProton,X50,,torque,Plug,25,Manual\nProton,X70,,torque,Plug,25,Manual'
+  const { rows } = parseReferenceCsv(csv, models)
+  assert.equal(rows[0].payload.car_model_id, 'x50')
+  assert.ok(rows[1].errors[0].includes('isi kolum variant'))
+})
+
+test('CSV: baris contoh template ditolak', () => {
+  const csv = referenceCsvTemplate().map((r) => r.join(',')).join('\n')
+  const { rows } = parseReferenceCsv(csv, carModels)
+  assert.ok(rows[0].errors.some((e) => e.includes('contoh')))
+})
+
+test('formChanged: baris lama tidak dinormalkan tidak dikira berubah', () => {
+  const seeded = { car_model_id: 'x70', engine_variant: '', category: 'voltan', item: 'MAP ', value: '5', unit: '', condition: null, source: 'S' }
+  assert.equal(formChanged(seeded, { ...seeded }), false)
+  assert.equal(formChanged(seeded, { ...seeded, value: '5.1' }), true)
 })
