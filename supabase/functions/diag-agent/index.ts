@@ -365,6 +365,8 @@ async function agentReply(
     tokens_out: meter.tokensOut,
     cost_usd: meter.cost,
   });
+  // Jangan hilang rekod kos jika log jawapan gagal (had bajet bergantung padanya).
+  if (!messageId) await logMeter(db, fresh.id, actor, meter, "log jawapan gagal; rekod kos sahaja");
   await send(chatId, text, messageId ? [{ text: "❌ Cadangan salah", callback_data: `salah:${messageId}` }] : []);
 }
 
@@ -437,7 +439,21 @@ async function openCase(db: SupabaseClient, chatId: number, actor: Actor, args: 
     channel: "telegram",
     opened_by: actor.profileId,
   }).select("*").single();
-  if (insertError) throw new Error(`Gagal buka kes: ${insertError.message}`);
+  if (insertError) {
+    // Juruteknik lain baru buka kes untuk job card yang sama (unique index kes terbuka).
+    if (insertError.code === "23505") {
+      const { data: other } = await db.from("diag_cases").select("*").eq("job_card_id", job.id)
+        .in("status", [...OPEN_STATUSES, "menunggu_semakan"]).order("created_at", { ascending: false }).limit(1)
+        .maybeSingle();
+      if (other) {
+        const c = other as CaseRow;
+        if (OPEN_STATUSES.includes(c.status)) await setActiveCase(db, actor.telegramUserId, c.id);
+        await send(chatId, `Kes untuk job card ini baru dibuka oleh juruteknik lain.\n\n${await caseSummary(db, c)}`);
+        return;
+      }
+    }
+    throw new Error(`Gagal buka kes: ${insertError.message}`);
+  }
   const caseRow = created as CaseRow;
   await setActiveCase(db, actor.telegramUserId, caseRow.id);
   await send(
@@ -505,7 +521,7 @@ async function closeCase(db: SupabaseClient, chatId: number, actor: Actor, args:
         summary.flaggedSpecs.join(", ")
       }.`;
     }
-    await logMessage(db, {
+    const summaryId = await logMessage(db, {
       case_id: c.id,
       telegram_user_id: actor.telegramUserId,
       role: "assistant",
@@ -515,6 +531,7 @@ async function closeCase(db: SupabaseClient, chatId: number, actor: Actor, args:
       tokens_out: meter.tokensOut,
       cost_usd: meter.cost,
     });
+    if (!summaryId) await logMeter(db, c.id, actor, meter, "log ringkasan gagal; rekod kos sahaja");
     await send(
       chatId,
       `Ringkasan kes:\n${text}`,

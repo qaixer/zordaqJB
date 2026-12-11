@@ -122,4 +122,16 @@ Deno.test("variantConfirmed", () => {
   assertEquals(variantConfirmed("1.5 TGDi (JLH-3G15TD)", "", "1.5 TGDi AWD"), true);
   assertEquals(variantConfirmed("1.8 TGDi", "mileage 11.8k", null), false);
   assertEquals(variantConfirmed("3G15", "enjin 3g15", null), true);
+  assertEquals(variantConfirmed("1.8 TGDi", "tekanan fuel 1.8 bar", null), false);
+  assertEquals(variantConfirmed("1.8 TGDi", "ni X70 1.8L", null), true);
+  assertEquals(variantConfirmed("1.8 TGDi", "", "1.8 6-SPEED 2WD"), true);
+});
+
+Deno.test("guard covers torque, pressure and current units", () => {
+  assertEquals(findUnsourcedSpecs("torque 36 ft-lb", "").length, 1);
+  assertEquals(findUnsourcedSpecs("tekanan 3.0 kg/cm2", "").length, 1);
+  assertEquals(findUnsourcedSpecs("parasitic 50 µA", "").length, 1);
+  assertEquals(findUnsourcedSpecs("ketatkan bolt 3.5 kg-m", "").length, 1);
+  assertEquals(findUnsourcedSpecs("vakum 60 cmHg, bateri 600 CCA, minyak 4.2 liter, coolant 90 deg C", "").length, 4);
+  assertEquals(findUnsourcedSpecs("injector 2.5 ms, 15 kilohm, 55 W", "").length, 3);
 });

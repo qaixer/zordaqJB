@@ -281,8 +281,21 @@ async function toolUpdateCaseInfo(ctx: Ctx, input: Record<string, unknown>): Pro
     if (!Array.isArray(input.dtcs)) return { content: "dtcs mesti senarai.", isError: true };
     patch.dtcs = input.dtcs.map((d) => str(d, 20)).filter(Boolean).slice(0, 30);
   }
-  if (input.symptoms !== undefined) patch.symptoms = str(input.symptoms) || null;
-  if (input.conditions !== undefined) patch.conditions = str(input.conditions) || null;
+  // Teks bebas yang model tulis tidak boleh membawa nombor spec tanpa sumber (ia dipaparkan semula
+  // sebagai data kes dan dikongsi melalui carian kes lama).
+  const corpus = ctx.corpus.join("\n");
+  for (const field of ["symptoms", "conditions"] as const) {
+    if (input[field] === undefined) continue;
+    const text = str(input[field]);
+    const flagged = findUnsourcedSpecs(text, corpus);
+    if (flagged.length) {
+      return {
+        content: `${field} TIDAK disimpan: nombor tanpa rujukan atau bukan dari juruteknik (${flagged.join(", ")}).`,
+        isError: true,
+      };
+    }
+    patch[field] = text || null;
+  }
   if (!Object.keys(patch).length) return { content: "Tiada medan untuk dikemas kini.", isError: true };
   const { error } = await ctx.db.from("diag_cases").update(patch).eq("id", ctx.caseRow.id);
   if (error) return { content: `Gagal simpan: ${error.message}`, isError: true };
@@ -309,7 +322,12 @@ async function toolSearchReference(ctx: Ctx, input: Record<string, unknown>): Pr
   if (error) return { content: `Carian gagal: ${error.message}`, isError: true };
   const rows = (data ?? []) as Record<string, unknown>[];
   if (!rows.length) {
-    return { content: "Tiada padanan dalam rujukan yang disahkan. Tulis: tiada dalam rujukan, semak manual." };
+    const variantHint = ctx.caseRow.engine_variant
+      ? ""
+      : " Varian enjin kes belum disahkan, jadi data yang bergantung pada enjin tidak dipulangkan: tanya juruteknik dulu.";
+    return {
+      content: `Tiada padanan dalam rujukan yang disahkan. Tulis: tiada dalam rujukan, semak manual.${variantHint}`,
+    };
   }
   for (const r of rows) {
     const ref = {
@@ -470,6 +488,17 @@ async function toolRecordResults(ctx: Ctx, input: Record<string, unknown>): Prom
       notes.push(`Keputusan "${value}" DITOLAK: nilai itu tiada dalam mesej juruteknik.`);
       continue;
     }
+    // Unit hanya disimpan jika juruteknik taip nilai itu bersama unit yang sama.
+    let unit = str(raw.unit, 40);
+    if (unit && numbersIn(value).size && findUnsourcedSpecs(`${value} ${unit}`, ctx.technicianText).length) {
+      notes.push(`Unit "${unit}" untuk "${value}" tidak disimpan: juruteknik tidak taip unit itu.`);
+      unit = "";
+    }
+    const note = str(raw.note, 1000);
+    if (note && findUnsourcedSpecs(note, ctx.corpus.join("\n")).length) {
+      notes.push(`Keputusan "${value}" DITOLAK: nota mengandungi nombor tanpa rujukan.`);
+      continue;
+    }
     const flag = ["normal", "tak_normal", "tak_pasti"].includes(String(raw.flag)) ? String(raw.flag) : "tak_pasti";
     let stepId: string | null = null;
     if (raw.step_no !== undefined && raw.step_no !== null) {
@@ -483,9 +512,9 @@ async function toolRecordResults(ctx: Ctx, input: Record<string, unknown>): Prom
       case_id: ctx.caseRow.id,
       step_id: stepId,
       value: value || null,
-      unit: str(raw.unit, 40) || null,
+      unit: unit || null,
       flag,
-      note: str(raw.note, 1000) || null,
+      note: note || null,
       entered_by: ctx.actor.profileId,
     });
   }

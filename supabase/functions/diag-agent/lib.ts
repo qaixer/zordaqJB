@@ -157,7 +157,7 @@ export function chunkText(text: string, max = 3800): string[] {
 // "1.5 TGDi" atau "P0300"); nombor pin hanya disahkan oleh nombor pin dalam sumber.
 // corpus MESTI hanya mengandungi: nilai baris rujukan disahkan + teks yang juruteknik taip sendiri.
 // Had: warna wayar dan part number tidak dapat dikesan di sini (dikawal oleh arahan sistem).
-const UNIT = String.raw`(?:volts?|mbar|mV|kV|V|mA|A|kΩ|MΩ|Ω|k?ohms?|kgf\s?[·.-]?\s?m|lb[\s·.-]?ft|N\s?[·.-]?\s?m|Nm|kPa|MPa|bar|psi|kHz|Hz|ms|rpm|g\/s|°\s?[CF]|°|mm|%)`;
+const UNIT = String.raw`(?:volts?|kilohms?|k?ohms?|mbar|mmHg|cmHg|inHg|kgf?\s?\/\s?cm\s?(?:2|²)|kgf?\s?[·.-]?\s?cm|kgf?\s?[·.-]?\s?m|lbf?\s?[·.-]?\s?ft|ft\s?[·.-]?\s?lbf?|N\s?[·.-]?\s?m|Nm|kPa|MPa|bar|psi|kHz|Hz|µs|us|ms|µA|uA|mA|mV|kV|kW|W|V|A|kΩ|MΩ|Ω|rpm|g\/s|CCA|lit(?:er|re)s?|(?:°|deg)\s?[CF]|°|mm|%)`;
 const NUM = String.raw`(\d{1,3}(?:,\d{3})+(?![\d,])|\d+(?:[.,]\d+)?)`;
 const RANGE_SEP = String.raw`(?:-|–|~|to|hingga|sampai|dan|and)`;
 const SPEC_RE = new RegExp(
@@ -173,12 +173,16 @@ function canonNumber(value: string): string {
 }
 
 function canonUnit(unit: string): string {
-  const u = unit.toLowerCase().replace(/[\s·.-]/g, "");
+  let u = unit.toLowerCase().replace(/[\s·.-]/g, "");
   if (u === "volt" || u === "volts") return "v";
   if (u === "ohm" || u === "ohms") return "ω";
-  if (u === "kohm" || u === "kohms") return "kω";
-  if (u === "°c" || u === "°f" || u === "°") return u;
-  return u;
+  if (u === "kohm" || u === "kohms" || u === "kilohm" || u === "kilohms") return "kω";
+  if (u.startsWith("deg")) u = "°" + u.slice(3);
+  if (u === "us") return "µs";
+  if (u === "ua") return "µa";
+  if (u === "ftlb" || u === "ftlbf" || u === "lbft" || u === "lbfft") return "lbft";
+  if (/^lit(er|re)s?$/.test(u)) return "l";
+  return u.replace("kgf", "kg").replace("²", "2");
 }
 
 type SpecHit = { text: string; pairs: string[] };
@@ -233,15 +237,23 @@ export function numbersSubset(text: string, source: string): boolean {
   return [...numbersIn(text)].every((n) => allowed.has(n));
 }
 
-// Varian enjin yang model mahu simpan mesti datang dari juruteknik (atau rekod car_models):
-// saiz enjin (contoh 1.8) atau teks varian mesti ada dalam teks juruteknik / rekod.
+// Varian enjin yang model mahu simpan mesti datang dari juruteknik (atau rekod car_models).
+// Dalam teks juruteknik, saiz enjin mesti dalam konteks enjin ("enjin 1.8", "1.8 TGDi", "1.8L"),
+// bukan bacaan ukuran ("1.8 bar"). Rekod car_models dianggap sahih.
 export function variantConfirmed(variant: string, technicianText: string, recordVariant: string | null): boolean {
   const v = String(variant ?? "").trim();
   if (!v) return true;
   const cc = v.match(/\d\.\d/)?.[0];
-  const sources = [technicianText, recordVariant ?? ""].join("\n").toLowerCase();
-  if (cc) return new RegExp(String.raw`(^|[^\d.])${cc.replace(".", "\\.")}(?![\d])`).test(sources);
-  return sources.includes(v.toLowerCase());
+  if (cc) {
+    const n = cc.replace(".", "\\.");
+    if (recordVariant && new RegExp(String.raw`(^|[^\d.])${n}(?!\d)`).test(recordVariant)) return true;
+    const engineContext = new RegExp(
+      String.raw`(?:enjin|engine|varian|variant|model)\s*:?\s*${n}(?![\d.])|(^|[^\d.])${n}\s*(?:l|litre|liter|tgdi|tgi|tdi|td|t|turbo|tsi|vvt\w*|cc|dohc|sohc)(?![a-z])`,
+      "i",
+    );
+    return engineContext.test(technicianText);
+  }
+  return [technicianText, recordVariant ?? ""].join("\n").toLowerCase().includes(v.toLowerCase());
 }
 
 // Kod DTC (P/B/C/U + 4 aksara hex) dari teks bebas, huruf besar, tanpa pendua.

@@ -1,6 +1,6 @@
 -- Modul Pembantu Diagnostik AI, Fasa 1 (bot Telegram "zordaq diag" + edge function diag-agent).
 --
--- Tambah 3 table baru berprefix diag_, satu unique index pada diag_steps (table diag_ Fasa 0), trigger guard untuk
+-- Tambah 3 table baru berprefix diag_, dua unique index pada table diag_ Fasa 0 (diag_steps, diag_cases), trigger guard untuk
 -- diag_confirmed_causes, dan RPC yang hanya boleh dipanggil oleh service_role (edge function).
 -- TIADA perubahan pada table, function, trigger, policy atau edge function sedia ada di luar diag_.
 -- job_cards, vehicles, car_models dan profiles hanya dibaca.
@@ -150,6 +150,12 @@ for each row execute procedure public.diag_confirmed_causes_guard();
 -- diag_steps ialah table diag_ dari Fasa 0; live masih kosong, jadi index ini selamat ditambah.
 create unique index diag_steps_case_step_no_key on public.diag_steps (case_id, step_no);
 
+-- 4c) Satu kes terbuka sahaja bagi setiap job card (dapatan Fara: dua juruteknik /kes serentak).
+-- diag_cases ialah table diag_ dari Fasa 0; live masih kosong, jadi index ini selamat ditambah.
+create unique index diag_cases_one_open_per_job_card
+  on public.diag_cases (job_card_id)
+  where status in ('buka', 'menunggu_ujian', 'menunggu_semakan');
+
 -- 5) Helper padanan model & enjin ----------------------------------------------------------
 -- "2025 X70" dan "X70" = keluarga model yang sama (buang tahun di depan).
 create or replace function public.diag_model_family(p_model text)
@@ -178,7 +184,8 @@ $$;
 --     Contoh: kes X70 "1.5 TGDi AWD" dapat data yang dilekat pada X70 "1.5 TGDi 2WD".
 --   * Jika saiz enjin kes diketahui (dari p_engine_variant, atau varian car_models), baris yang
 --     ada saiz enjin LAIN tidak dipulangkan walaupun car_model_id sama.
---   * Jika saiz enjin tak diketahui, hanya baris car_model_id yang sama dipulangkan.
+--   * Jika saiz enjin tak diketahui, hanya baris car_model_id yang sama DAN tanpa saiz enjin dipulangkan
+--     (data khusus enjin hanya keluar selepas varian disahkan).
 -- Kata kunci: jika ada kod DTC, baris mesti mengandungi kod itu (tepat). Jika tiada: mana-mana perkataan
 -- (FTS 'simple', OR), teks dalam item/value (wildcard LIKE di-escape), atau trigram pada item.
 create or replace function public.diag_search_reference(
@@ -248,7 +255,7 @@ as $$
   cross join qx
   where (p_category is null or c.category = p_category)
     and (
-      (t.cc is null and c.car_model_id = t.id)
+      (t.cc is null and c.r_cc is null and c.car_model_id = t.id)
       or (t.cc is not null and c.r_cc is null and c.car_model_id = t.id)
       or (t.cc is not null and c.r_cc = t.cc
           and (c.car_model_id = t.id
