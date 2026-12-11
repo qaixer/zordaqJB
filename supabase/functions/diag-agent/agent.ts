@@ -12,6 +12,7 @@ import {
   numbersSubset,
   responseCost,
   todayMalaysia,
+  typedMileages,
   variantConfirmed,
 } from "./lib.ts";
 
@@ -260,7 +261,6 @@ async function toolUpdateCaseInfo(ctx: Ctx, input: Record<string, unknown>): Pro
   const patch: Record<string, unknown> = {};
   const rejected: string[] = [];
   const corpus = ctx.corpus.join("\n");
-  const typedNumbers = numbersIn(ctx.technicianText);
 
   if (input.engine_variant !== undefined) {
     const variant = str(input.engine_variant, 120);
@@ -283,8 +283,7 @@ async function toolUpdateCaseInfo(ctx: Ctx, input: Record<string, unknown>): Pro
     const { data: job } = await ctx.db.from("job_cards").select("mileage_km").eq("id", ctx.caseRow.job_card_id)
       .maybeSingle();
     jobMileage = job?.mileage_km ?? null;
-    const typed = typedNumbers.has(String(km)) || (km % 1000 === 0 && typedNumbers.has(String(km / 1000))) ||
-      (km % 100 === 0 && typedNumbers.has(String(km / 1000)));
+    const typed = typedMileages(ctx.technicianText).has(km);
     if (!Number.isInteger(km) || km < 0 || km > 2000000) rejected.push("mileage_km (tidak sah)");
     else if (!typed && km !== jobMileage) rejected.push("mileage_km (tiada dalam mesej juruteknik atau job card)");
     else patch.mileage_km = km;
@@ -713,6 +712,16 @@ async function loadAllowedSources(ctx: Ctx, extraTechnicianText: string[]) {
   const technician = [...(userRows ?? []).map((r) => String(r.content ?? "")), ...extraTechnicianText];
   ctx.technicianText = technician.join("\n");
   ctx.corpus.push(ctx.technicianText);
+  // Saiz enjin kes (contoh "1.5 L") bukan spec rekaan: benarkan model menyebutnya.
+  let recordVariant: string | null = null;
+  if (ctx.caseRow.car_model_id) {
+    const { data } = await ctx.db.from("car_models").select("variant").eq("id", ctx.caseRow.car_model_id).maybeSingle();
+    recordVariant = data?.variant ?? null;
+  }
+  for (const v of [ctx.caseRow.engine_variant, recordVariant]) {
+    const cc = String(v ?? "").match(/\d\.\d/)?.[0];
+    if (cc) ctx.corpus.push(`${cc} L`);
+  }
   for (const r of results ?? []) ctx.corpus.push(`${r.value ?? ""} ${r.unit ?? ""}`);
   const ids = [...new Set((steps ?? []).map((s) => s.reference_id as string))];
   if (ids.length) {

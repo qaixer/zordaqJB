@@ -157,7 +157,7 @@ export function chunkText(text: string, max = 3800): string[] {
 // "1.5 TGDi" atau "P0300"); nombor pin hanya disahkan oleh nombor pin dalam sumber.
 // corpus MESTI hanya mengandungi: nilai baris rujukan disahkan + teks yang juruteknik taip sendiri.
 // Had: warna wayar dan part number tidak dapat dikesan di sini (dikawal oleh arahan sistem).
-const UNIT = String.raw`(?:volts?|amperes?|amps?|darjah|celsius|kilohms?|kilo\s?ohms?|k\s?ohms?|ohms?|mbar|mmHg|cmHg|inHg|kgf?\s?\/\s?cm\s?(?:2|²)|kgf?\s?[·.-]?\s?cm|kgf?\s?[·.-]?\s?m|lbf?\s?[·.-]?\s?ft|ft\s?[·.-]?\s?lbf?|N\s?[·.-]?\s?m|Nm|kPa|MPa|bar|psi|kHz|Hz|µs|us|ms|µA|uA|mA|mV|kV|kW|W|V|A|kΩ|MΩ|Ω|rpm|g\/s|CCA|lit(?:er|re)s?|ml|kg|(?:°|deg)\s?[CF]|°|mm|%)`;
+const UNIT = String.raw`(?:volts?|amperes?|amps?|darjah|celsius|kilohms?|kilo\s?ohms?|k\s?ohms?|ohms?|mbar|mmHg|cmHg|inHg|kgf?\s?\/\s?cm\s?(?:2|²)|kgf?\s?[·.-]?\s?cm|kgf?\s?[·.-]?\s?m|lbf?\s?[·.-]?\s?ft|ft\s?[·.-]?\s?lbf?|N\s?[·.-]?\s?m|Nm|kPa|MPa|bar|psi|kHz|Hz|µs|us|ms|µA|uA|mA|mV|kV|kW|W|V|A|kΩ|MΩ|Ω|rpm|g\/s|CCA|lit(?:er|re)s?|L|ml|kg|(?:°|deg)\s?[CF]|°|mm|%)`;
 const NUM = String.raw`(\d{1,3}(?:,\d{3})+(?![\d,])|\d+(?:[.,]\d+)?)`;
 const RANGE_SEP = String.raw`(?:-|–|~|to|hingga|sampai|dan|and)`;
 const SPEC_RE = new RegExp(
@@ -249,8 +249,9 @@ export function variantConfirmed(variant: string, technicianText: string, record
   if (cc) {
     const n = cc.replace(".", "\\.");
     if (recordVariant && new RegExp(String.raw`(^|[^\d.])${n}(?!\d)`).test(recordVariant)) return true;
+    // "1.5L"/"1.5T" (melekat) atau "1.5 TGDi" dikira saiz enjin; "1.5 l minyak" (isipadu) tidak.
     const engineContext = new RegExp(
-      String.raw`(?:enjin|engine|varian|variant|model)\s*:?\s*${n}(?![\d.])|(^|[^\d.])${n}\s*(?:l|litre|liter|tgdi|tgi|tdi|td|t|turbo|tsi|vvt\w*|cc|dohc|sohc)(?![a-z])`,
+      String.raw`(?:enjin|engine|varian|variant|model)\s*:?\s*${n}(?![\d.])|(^|[^\d.])${n}(?:\s*(?:tgdi|tgi|tdi|td|turbo|tsi|vvt\w*|cc|dohc|sohc)|[lt])(?![a-z])(?!\s*(?:minyak|oil|coolant|atf|air|fuel|petrol|diesel|gear|brake))`,
       "i",
     );
     return engineContext.test(technicianText);
@@ -292,4 +293,22 @@ export function todayMalaysia(now = new Date()): string {
 export function isUuid(value: unknown): value is string {
   return typeof value === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+// Bacaan mileage yang juruteknik taip: "85k", "85 ribu", "85,000 km", "mileage 85000", atau nombor
+// 4-7 digit yang berdiri sendiri (bukan sebahagian kod DTC atau plat).
+export function typedMileages(text: string): Set<number> {
+  const out = new Set<number>();
+  const t = String(text ?? "");
+  for (const m of t.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(k|ribu|km)\b/gi)) {
+    const n = Number(m[1].replace(/,/g, ""));
+    if (Number.isFinite(n)) out.add(Math.round(/^(k|ribu)$/i.test(m[2]) ? n * 1000 : n));
+  }
+  for (const m of t.matchAll(/(?:mileage|odo(?:meter)?|meter|batu)\s*:?\s*(\d[\d,]*)/gi)) {
+    out.add(Number(m[1].replace(/,/g, "")));
+  }
+  for (const m of t.matchAll(/(?<![\w.,])(\d{1,3}(?:,\d{3})+|\d{4,7})(?![\w.,]?\d)(?![A-Za-z])/g)) {
+    out.add(Number(m[1].replace(/,/g, "")));
+  }
+  return out;
 }

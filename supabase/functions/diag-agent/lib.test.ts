@@ -9,6 +9,7 @@ import {
   parseClose,
   parseCommand,
   responseCost,
+  typedMileages,
   variantConfirmed,
 } from "./lib.ts";
 
@@ -141,4 +142,17 @@ Deno.test("guard covers BM and spelled-out units", () => {
   assertEquals(findUnsourcedSpecs("tayar 2.2 kg, minyak 500 ml, sensor 10 k ohm, 4 kilo ohm", "").length, 4);
   assertEquals(findUnsourcedSpecs("90 celsius", "coolant 90 °C"), []);
   assertEquals(findUnsourcedSpecs("fius 15 A", "fius 15 amp"), []);
+});
+
+Deno.test("bare L capacity, fluid amount not engine size, mileage tokens", () => {
+  assertEquals(findUnsourcedSpecs("Tambah ATF 3.5 L, minyak 4.2L", ""), ["3.5 L", "4.2L"]);
+  assertEquals(findUnsourcedSpecs("enjin 1.5L", "1.5 L"), []);
+  assertEquals(variantConfirmed("1.5 TGDi", "tambah 1.5 l minyak", null), false);
+  assertEquals(variantConfirmed("1.5 TGDi", "kereta 1.5T", null), true);
+  const m = typedMileages("DTC P0301, bateri 12.4 V, mileage 85k");
+  assertEquals(m.has(85000), true);
+  assertEquals(m.has(301000), false);
+  assertEquals(m.has(12400), false);
+  assertEquals(typedMileages("odo 123,456").has(123456), true);
+  assertEquals(typedMileages("plat WXX1234").has(1234), false);
 });
