@@ -1,6 +1,6 @@
 -- Modul Pembantu Diagnostik AI, Fasa 1 (bot Telegram "zordaq diag" + edge function diag-agent).
 --
--- Tambah 3 table baru berprefix diag_ (tiada ALTER pada table sedia ada), trigger guard untuk
+-- Tambah 3 table baru berprefix diag_, satu unique index pada diag_steps (table diag_ Fasa 0), trigger guard untuk
 -- diag_confirmed_causes, dan RPC yang hanya boleh dipanggil oleh service_role (edge function).
 -- TIADA perubahan pada table, function, trigger, policy atau edge function sedia ada di luar diag_.
 -- job_cards, vehicles, car_models dan profiles hanya dibaca.
@@ -146,6 +146,10 @@ create trigger diag_confirmed_causes_guard
 before insert or update or delete on public.diag_confirmed_causes
 for each row execute procedure public.diag_confirmed_causes_guard();
 
+-- 4b) Nombor langkah unik bagi setiap kes (dapatan Fara: dua juruteknik pada kes sama serentak).
+-- diag_steps ialah table diag_ dari Fasa 0; live masih kosong, jadi index ini selamat ditambah.
+create unique index diag_steps_case_step_no_key on public.diag_steps (case_id, step_no);
+
 -- 5) Helper padanan model & enjin ----------------------------------------------------------
 -- "2025 X70" dan "X70" = keluarga model yang sama (buang tahun di depan).
 create or replace function public.diag_model_family(p_model text)
@@ -175,8 +179,8 @@ $$;
 --   * Jika saiz enjin kes diketahui (dari p_engine_variant, atau varian car_models), baris yang
 --     ada saiz enjin LAIN tidak dipulangkan walaupun car_model_id sama.
 --   * Jika saiz enjin tak diketahui, hanya baris car_model_id yang sama dipulangkan.
--- Kata kunci: mana-mana perkataan (FTS 'simple', OR), teks dalam item/value, atau trigram pada item
--- (trigram tidak dipakai bila kata kunci ada kod DTC).
+-- Kata kunci: jika ada kod DTC, baris mesti mengandungi kod itu (tepat). Jika tiada: mana-mana perkataan
+-- (FTS 'simple', OR), teks dalam item/value (wildcard LIKE di-escape), atau trigram pada item.
 create or replace function public.diag_search_reference(
   p_car_model_id uuid,
   p_engine_variant text,
@@ -215,8 +219,13 @@ as $$
   ),
   qx as (
     select nullif(trim(coalesce(p_query, '')), '') as q,
+           -- q untuk LIKE: escape % _ \ supaya ditafsir sebagai huruf biasa.
+           replace(replace(replace(trim(coalesce(p_query, '')), '\', '\\'), '%', '\%'), '_', '\_') as q_like,
            case when words.w is null then null
-                else to_tsquery('simple', array_to_string(words.w, ' | ')) end as tsq
+                else to_tsquery('simple', array_to_string(words.w, ' | ')) end as tsq,
+           -- Kod DTC dalam kata kunci (contoh P0302). Jika ada, baris MESTI mengandungi kod itu.
+           array(select distinct m[1]
+                 from regexp_matches(upper(coalesce(p_query, '')), '([PBCU][0-9][0-9A-F]{3})', 'g') as m) as codes
     from words
   ),
   candidates as (
@@ -231,7 +240,7 @@ as $$
          (case when qx.q is null then 0
                else coalesce(ts_rank(to_tsvector('simple', c.item || ' ' || c.value || ' ' || coalesce(c.condition, '')), qx.tsq), 0)
                     + extensions.word_similarity(qx.q, c.item)
-                    + case when c.item ilike '%' || qx.q || '%' then 1 else 0 end
+                    + case when c.item ilike '%' || qx.q_like || '%' then 1 else 0 end
           end
           + case when c.car_model_id = p_car_model_id then 0.1 else 0 end)::real as score
   from candidates c
@@ -246,13 +255,17 @@ as $$
                or (c.r_brand = t.brand and public.diag_model_family(c.r_model) = t.fam)))
     )
     and (
-      qx.q is null
-      or c.item ilike '%' || qx.q || '%'
-      or c.value ilike '%' || qx.q || '%'
-      or (qx.tsq is not null and to_tsvector('simple', c.item || ' ' || c.value || ' ' || coalesce(c.condition, '')) @@ qx.tsq)
-      -- Trigram (ejaan hampir) hanya untuk teks biasa. Kod DTC mesti tepat: P0302 tidak boleh
-      -- terpadan dengan P0301.
-      or (qx.q !~* '[pbcu][0-9][0-9a-f]{3}' and extensions.word_similarity(qx.q, c.item) >= 0.4)
+      -- Kata kunci ada kod DTC: hanya baris yang mengandungi kod itu (P0302 tidak terpadan P0301).
+      (cardinality(qx.codes) > 0
+        and exists (select 1 from unnest(qx.codes) code
+                    where upper(c.item) like '%' || code || '%' or upper(c.value) like '%' || code || '%'))
+      or (cardinality(qx.codes) = 0 and (
+        qx.q is null
+        or c.item ilike '%' || qx.q_like || '%'
+        or c.value ilike '%' || qx.q_like || '%'
+        or (qx.tsq is not null and to_tsvector('simple', c.item || ' ' || c.value || ' ' || coalesce(c.condition, '')) @@ qx.tsq)
+        or extensions.word_similarity(qx.q, c.item) >= 0.4
+      ))
     )
   order by score desc, c.category, c.item
   limit least(greatest(coalesce(p_limit, 12), 1), 30);

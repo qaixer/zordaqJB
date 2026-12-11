@@ -1,5 +1,15 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { chunkText, costUsd, extractDtcs, findUnsourcedSpecs, normalizePlate, parseClose, parseCommand } from "./lib.ts";
+import {
+  chunkText,
+  costUsd,
+  extractDtcs,
+  findUnsourcedSpecs,
+  normalizePlate,
+  numbersSubset,
+  parseClose,
+  parseCommand,
+  responseCost,
+} from "./lib.ts";
 
 Deno.test("parseCommand", () => {
   assertEquals(parseCommand("/kes WXX 1234"), { name: "kes", args: "WXX 1234" });
@@ -58,4 +68,30 @@ Deno.test("chunkText", () => {
   assertEquals(chunks.every((c) => c.length <= 1000), true);
   assertEquals(chunks.join("").replace(/\s/g, "").length, long.replace(/\s/g, "").length);
   assertEquals(chunkText(""), []);
+});
+
+Deno.test("findUnsourcedSpecs wider units and pins", () => {
+  assertEquals(findUnsourcedSpecs("Bateri patut 12 volts, idle 800 rpm, trim 10%", ""), ["12 volts", "800 rpm", "10%"]);
+  assertEquals(findUnsourcedSpecs("Semak pin 3 pada connector", ""), ["pin 3"]);
+  assertEquals(findUnsourcedSpecs("Semak pin 3 pada connector", "Pin 3: signal"), []);
+  assertEquals(findUnsourcedSpecs("torque 25 lb-ft", ""), ["25 lb-ft"]);
+});
+
+Deno.test("numbersSubset", () => {
+  assertEquals(numbersSubset("13.5-14.8 V", "13.5-14.8 V engine running"), true);
+  assertEquals(numbersSubset("0.5 ohm", "13.5-14.8 V"), false);
+  assertEquals(numbersSubset("tiada nombor", "x"), true);
+});
+
+Deno.test("responseCost sums fallback iterations", () => {
+  const usage = {
+    input_tokens: 100,
+    output_tokens: 10,
+    iterations: [
+      { type: "message", model: null, input_tokens: 1_000_000, output_tokens: 0 },
+      { type: "fallback_message", model: "claude-sonnet-5", input_tokens: 1_000_000, output_tokens: 0 },
+    ],
+  };
+  assertEquals(responseCost("claude-sonnet-5-5", "claude-sonnet-5", usage).cost, 4);
+  assertEquals(responseCost("claude-sonnet-5-5", "claude-sonnet-5-5", { input_tokens: 1_000_000, output_tokens: 0 }).cost, 2);
 });

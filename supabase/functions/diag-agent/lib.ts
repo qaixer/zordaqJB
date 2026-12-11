@@ -33,6 +33,29 @@ export function costUsd(model: string, usage: UsageLike): number {
   return Math.round(cost * 100000) / 100000;
 }
 
+type IterationLike = UsageLike & { type?: string; model?: string | null };
+
+// Kos satu response. Dengan server-side fallback, usage.iterations ialah rekod setiap percubaan
+// (termasuk percubaan yang ditolak); top-level usage hanya percubaan terakhir. Kira semua percubaan
+// (konservatif: percubaan yang ditolak sebelum output mungkin tidak dicaj).
+export function responseCost(requestedModel: string, servedModel: string, usage: UsageLike & {
+  iterations?: IterationLike[] | null;
+}): { cost: number; tokensIn: number; tokensOut: number } {
+  const attempts = (usage.iterations ?? []).filter((it) => it.type === "message" || it.type === "fallback_message");
+  if (!attempts.length) {
+    return { cost: costUsd(servedModel, usage), tokensIn: totalInputTokens(usage), tokensOut: usage.output_tokens ?? 0 };
+  }
+  let cost = 0;
+  let tokensIn = 0;
+  let tokensOut = 0;
+  for (const it of attempts) {
+    cost += costUsd(it.model || requestedModel, it);
+    tokensIn += totalInputTokens(it);
+    tokensOut += it.output_tokens ?? 0;
+  }
+  return { cost: Math.round(cost * 100000) / 100000, tokensIn, tokensOut };
+}
+
 export function totalInputTokens(usage: UsageLike): number {
   return (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) +
     (usage.cache_read_input_tokens ?? 0);
@@ -128,31 +151,47 @@ export function chunkText(text: string, max = 3800): string[] {
   return out;
 }
 
-// Nombor teknikal berunit dalam jawapan agent yang TIDAK muncul dalam data rujukan atau perbualan.
-// Jaring keselamatan untuk Rule 3: nombor seperti ini mungkin dari ingatan model.
-const UNIT = String.raw`(?:mV|kV|V|mA|A|kΩ|MΩ|Ω|k?ohms?|N\s?[·.]?\s?m|Nm|kPa|MPa|bar|psi|kHz|Hz|ms|°\s?C)`;
+// Nombor teknikal berunit (dan nombor pin) dalam teks agent yang TIDAK muncul dalam sumber yang
+// dibenarkan. Jaring keselamatan untuk Rule 3: nombor seperti ini mungkin dari ingatan model.
+// corpus MESTI hanya mengandungi: nilai baris rujukan disahkan + teks yang juruteknik taip sendiri.
+// Jangan masukkan konteks kes (tarikh, plat, id, kiraan mesej) atau teks yang model tulis.
+// Had: warna wayar dan part number tidak dapat dikesan di sini (dikawal oleh arahan sistem).
+const UNIT = String.raw`(?:volts?|mV|kV|V|mA|A|kΩ|MΩ|Ω|k?ohms?|kgf\s?[·.-]?\s?m|lb[\s·.-]?ft|N\s?[·.-]?\s?m|Nm|kPa|MPa|bar|psi|kHz|Hz|ms|rpm|°\s?[CF]|mm|%)`;
 const NUM = String.raw`(\d+(?:[.,]\d+)?)`;
-const SPEC_RE = new RegExp(String.raw`${NUM}(?:\s*(?:-|–|~|to|hingga|sampai)\s*${NUM})?\s*(${UNIT})(?![A-Za-z])`, "gi");
+const SPEC_RE = new RegExp(
+  String.raw`${NUM}(?:\s*(?:-|–|~|to|hingga|sampai)\s*${NUM})?\s*(${UNIT})(?![A-Za-z])`,
+  "gi",
+);
+const PIN_RE = /\bpin\s*(?:no\.?\s*|#\s*)?(\d+)/gi;
 
 function canonNumber(value: string): string {
   const n = Number(value.replace(",", "."));
   return Number.isFinite(n) ? String(n) : value;
 }
 
-function numbersIn(text: string): Set<string> {
+export function numbersIn(text: string): Set<string> {
   const set = new Set<string>();
   for (const m of String(text ?? "").matchAll(/\d+(?:[.,]\d+)?/g)) set.add(canonNumber(m[0]));
   return set;
 }
 
-export function findUnsourcedSpecs(reply: string, corpus: string): string[] {
+export function findUnsourcedSpecs(text: string, corpus: string): string[] {
   const known = numbersIn(corpus);
   const flagged: string[] = [];
-  for (const m of String(reply ?? "").matchAll(SPEC_RE)) {
+  for (const m of String(text ?? "").matchAll(SPEC_RE)) {
     const nums = [m[1], m[2]].filter(Boolean) as string[];
     if (nums.some((n) => !known.has(canonNumber(n)))) flagged.push(m[0].trim());
   }
+  for (const m of String(text ?? "").matchAll(PIN_RE)) {
+    if (!known.has(canonNumber(m[1]))) flagged.push(m[0].trim());
+  }
   return [...new Set(flagged)];
+}
+
+// Semua nombor dalam `text` ada dalam `source`? (untuk expected lawan nilai baris rujukan)
+export function numbersSubset(text: string, source: string): boolean {
+  const allowed = numbersIn(source);
+  return [...numbersIn(text)].every((n) => allowed.has(n));
 }
 
 // Kod DTC (P/B/C/U + 4 aksara hex) dari teks bebas, huruf besar, tanpa pendua.

@@ -14,7 +14,17 @@
 //   X-Telegram-Bot-Api-Secret-Token: <DIAG_TELEGRAM_WEBHOOK_SECRET>
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import Anthropic from "npm:@anthropic-ai/sdk@1.19.0";
-import { type Actor, AgentRefusal, type CaseRow, runAgentTurn, summariseCase } from "./agent.ts";
+import {
+  type Actor,
+  AgentRefusal,
+  AgentTimeout,
+  type CaseRow,
+  ERROR_LOG_PREFIX,
+  type Meter,
+  newMeter,
+  runAgentTurn,
+  summariseCase,
+} from "./agent.ts";
 import { chunkText, isUuid, LEVEL_LABEL, normalizePlate, parseClose, parseCommand, STATUS_LABEL } from "./lib.ts";
 
 const MAX_MESSAGES = Number(Deno.env.get("DIAG_MAX_USER_MESSAGES") || 20);
@@ -22,6 +32,9 @@ const BUDGET_USD = Number(Deno.env.get("DIAG_MONTHLY_BUDGET_USD") || 12);
 const USD_TO_MYR = 4.15; // anggaran (plan 10 Dis 2026), untuk paparan sahaja
 const OPEN_STATUSES = ["buka", "menunggu_ujian"];
 const MAX_INPUT_CHARS = 3000;
+// Had masa satu giliran Claude (bawah had wall-clock edge function), dan kunci sesi lebih panjang darinya.
+const TURN_BUDGET_MS = 110_000;
+const LOCK_SECONDS = 200;
 
 const HELP = [
   "Bot diagnostik Zordaq",
@@ -47,11 +60,17 @@ type InlineButton = { text: string; callback_data: string };
 async function tg(method: string, body: Record<string, unknown>) {
   const token = Deno.env.get("DIAG_TELEGRAM_BOT_TOKEN") ?? "";
   if (!token) throw new Error("Secret DIAG_TELEGRAM_BOT_TOKEN belum diset.");
-  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (_) {
+    // Jangan bawa mesej asal: ia mengandungi URL dengan token bot.
+    throw new Error(`Telegram ${method}: ralat rangkaian`);
+  }
   const data = await res.json().catch(() => ({}));
   if (!data?.ok) console.error(`Telegram ${method} gagal: ${data?.error_code ?? res.status} ${data?.description ?? ""}`);
   return data;
@@ -153,8 +172,13 @@ function caseLabel(c: CaseRow) {
   return `${c.plate_no} (${STATUS_LABEL[c.status] ?? c.status})`;
 }
 
+// Buang apa-apa yang menyerupai token bot Telegram dari teks ralat (untuk log dan mesej).
+function scrub(text: string): string {
+  return text.replace(/bot\d+:[A-Za-z0-9_-]+/g, "bot<token>").replace(/sk-ant-[A-Za-z0-9_-]+/g, "sk-ant-<key>");
+}
+
 function describeError(error: unknown): string {
-  if (error instanceof AgentRefusal) return error.message;
+  if (error instanceof AgentRefusal || error instanceof AgentTimeout) return error.message;
   if (error instanceof Anthropic.APIError) {
     const status = error.status;
     const msg = String(error.message ?? "");
@@ -170,7 +194,7 @@ function describeError(error: unknown): string {
     if (status >= 500) return `Server Claude sedang bermasalah (${status}). Cuba lagi sekejap lagi.`;
     return `Ralat Claude API (${status}): ${msg.slice(0, 200)}`;
   }
-  return `Ralat: ${error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)}`;
+  return scrub(`Ralat: ${error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)}`);
 }
 
 async function budgetBlock(db: SupabaseClient): Promise<string | null> {
@@ -217,7 +241,28 @@ async function caseSummary(db: SupabaseClient, c: CaseRow): Promise<string> {
   return lines.join("\n");
 }
 
-async function agentReply(db: SupabaseClient, chatId: number, actor: Actor, caseRow: CaseRow, userText: string) {
+async function logMeter(db: SupabaseClient, caseId: string, actor: Actor, meter: Meter, note: string) {
+  if (!meter.cost && !meter.tokensIn) return;
+  await logMessage(db, {
+    case_id: caseId,
+    telegram_user_id: actor.telegramUserId,
+    role: "assistant",
+    content: `${ERROR_LOG_PREFIX} ${note}`.slice(0, 1000),
+    model: meter.model,
+    tokens_in: meter.tokensIn,
+    tokens_out: meter.tokensOut,
+    cost_usd: meter.cost,
+  });
+}
+
+async function agentReply(
+  db: SupabaseClient,
+  chatId: number,
+  actor: Actor,
+  caseRow: CaseRow,
+  userText: string,
+  logUser = true,
+) {
   if (!OPEN_STATUSES.includes(caseRow.status)) {
     await send(
       chatId,
@@ -227,7 +272,7 @@ async function agentReply(db: SupabaseClient, chatId: number, actor: Actor, case
     );
     return;
   }
-  if (caseRow.message_count >= MAX_MESSAGES) {
+  if (logUser && caseRow.message_count >= MAX_MESSAGES) {
     await send(
       chatId,
       `⛔ Had ${MAX_MESSAGES} mesej untuk kes ${caseRow.plate_no} sudah dicapai (kawalan kos). Tutup kes dengan /tutup, atau minta Paan naikkan had.`,
@@ -240,21 +285,36 @@ async function agentReply(db: SupabaseClient, chatId: number, actor: Actor, case
     return;
   }
 
-  await logMessage(db, {
-    case_id: caseRow.id,
-    telegram_user_id: actor.telegramUserId,
-    role: "user",
-    content: userText,
-  });
+  if (logUser) {
+    await logMessage(db, {
+      case_id: caseRow.id,
+      telegram_user_id: actor.telegramUserId,
+      role: "user",
+      content: userText,
+    });
+  }
   const fresh = (await loadCase(db, caseRow.id)) ?? caseRow;
   await tg("sendChatAction", { chat_id: chatId, action: "typing" });
 
+  const meter = newMeter();
   let result;
   try {
-    result = await runAgentTurn({ db, caseRow: fresh, actor, userText, maxMessages: MAX_MESSAGES });
+    result = await runAgentTurn({
+      db,
+      caseRow: fresh,
+      actor,
+      userText,
+      userLogged: logUser,
+      maxMessages: MAX_MESSAGES,
+      meter,
+      deadline: Date.now() + TURN_BUDGET_MS,
+    });
   } catch (error) {
-    console.error(`Agent gagal: ${error instanceof Error ? error.message : String(error)}`);
-    await send(chatId, `❌ ${describeError(error)}\nMesej anda sudah direkod. Cuba hantar semula bila sedia.`);
+    const reason = describeError(error);
+    console.error(`Agent gagal: ${scrub(error instanceof Error ? error.message : String(error))}`);
+    // Kos pusingan yang sudah berjalan tetap direkod supaya had bajet tepat.
+    await logMeter(db, fresh.id, actor, meter, reason);
+    await send(chatId, `❌ ${reason}${logUser ? "\nMesej anda sudah direkod. Cuba hantar semula bila sedia." : ""}`);
     return;
   }
 
@@ -268,7 +328,7 @@ async function agentReply(db: SupabaseClient, chatId: number, actor: Actor, case
   const left = MAX_MESSAGES - (after?.message_count ?? fresh.message_count);
   if (left <= 3) text += `\n\nBaki mesej kes ini: ${Math.max(left, 0)}.`;
   try {
-    const used = await monthCost(db) + result.cost;
+    const used = await monthCost(db) + meter.cost;
     if (used >= BUDGET_USD * 0.8) {
       text += `\n\n⚠️ Kos API bulan ini USD ${used.toFixed(2)} (${rm(used)}) daripada had USD ${BUDGET_USD}.`;
     }
@@ -281,10 +341,10 @@ async function agentReply(db: SupabaseClient, chatId: number, actor: Actor, case
     telegram_user_id: actor.telegramUserId,
     role: "assistant",
     content: text,
-    model: result.model,
-    tokens_in: result.tokensIn,
-    tokens_out: result.tokensOut,
-    cost_usd: result.cost,
+    model: meter.model,
+    tokens_in: meter.tokensIn,
+    tokens_out: meter.tokensOut,
+    cost_usd: meter.cost,
   });
   await send(chatId, text, messageId ? [{ text: "❌ Cadangan salah", callback_data: `salah:${messageId}` }] : []);
 }
@@ -367,12 +427,14 @@ async function openCase(db: SupabaseClient, chatId: number, actor: Actor, args: 
       job.customer_complaint ? `\nAduan: ${job.customer_complaint}` : ""
     }\n\nSedang semak...`,
   );
+  // Arahan pembukaan tidak dilog sebagai mesej juruteknik (tidak makan kuota 20 mesej).
   await agentReply(
     db,
     chatId,
     actor,
     caseRow,
     `/kes ${plate} (kes baru dibuka). Semak maklumat yang belum ada dan kes lama yang serupa.`,
+    false,
   );
 }
 
@@ -407,25 +469,42 @@ async function closeCase(db: SupabaseClient, chatId: number, actor: Actor, args:
     await send(chatId, `Ringkasan tidak dibuat. ${blocked}`);
     return;
   }
+  const meter = newMeter();
   try {
-    const summary = await summariseCase(db, closed, parsed.cause, parsed.fixDone);
+    const summary = await summariseCase({
+      db,
+      caseRow: closed,
+      actor,
+      cause: parsed.cause,
+      fixDone: parsed.fixDone,
+      meter,
+      deadline: Date.now() + TURN_BUDGET_MS,
+    });
+    let text = summary.text;
+    if (summary.flaggedSpecs.length) {
+      text += `\n\n⚠️ Semakan automatik: nilai ini tiada dalam rujukan disahkan atau mesej juruteknik: ${
+        summary.flaggedSpecs.join(", ")
+      }.`;
+    }
     await logMessage(db, {
       case_id: c.id,
       telegram_user_id: actor.telegramUserId,
       role: "assistant",
-      content: summary.text,
-      model: summary.model,
-      tokens_in: summary.tokensIn,
-      tokens_out: summary.tokensOut,
-      cost_usd: summary.cost,
+      content: text,
+      model: meter.model,
+      tokens_in: meter.tokensIn,
+      tokens_out: meter.tokensOut,
+      cost_usd: meter.cost,
     });
     await send(
       chatId,
-      `Ringkasan kes:\n${summary.text}`,
+      `Ringkasan kes:\n${text}`,
       actor.isAdmin ? [{ text: "✅ Sahkan punca", callback_data: `sahkan:${c.id}` }] : [],
     );
   } catch (error) {
-    await send(chatId, `Ringkasan gagal (${describeError(error)}). Kes tetap ditutup.`);
+    const reason = describeError(error);
+    await logMeter(db, c.id, actor, meter, `ringkasan: ${reason}`);
+    await send(chatId, `Ringkasan gagal (${reason}). Kes tetap ditutup.`);
   }
 }
 
@@ -494,6 +573,7 @@ async function feedbackNote(db: SupabaseClient, chatId: number, actor: Actor, ar
     return;
   }
   const { data: lastReply } = await db.from("diag_messages").select("id").eq("case_id", c.id).eq("role", "assistant")
+    .not("content", "like", `${ERROR_LOG_PREFIX}%`)
     .order("created_at", { ascending: false }).limit(1).maybeSingle();
   const { error } = await db.from("diag_feedback").insert({
     case_id: c.id,
@@ -562,7 +642,7 @@ async function handleMessage(db: SupabaseClient, msg: TgMessage) {
 
   const { data: claimed, error: claimError } = await db.rpc("diag_session_claim", {
     p_telegram_user_id: actor.telegramUserId,
-    p_seconds: 300,
+    p_seconds: LOCK_SECONDS,
   });
   if (claimError) throw new Error(`Gagal ambil kunci sesi: ${claimError.message}`);
   if (!claimed) {
@@ -761,7 +841,7 @@ Deno.serve(async (req) => {
   }
 
   const work = handleUpdate(db, update).catch(async (error) => {
-    console.error(`handleUpdate gagal: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`handleUpdate gagal: ${scrub(error instanceof Error ? error.message : String(error))}`);
     // Beritahu pengguna berdaftar sahaja (jangan dedah ralat dalaman kepada orang luar).
     const chatId = update?.message?.chat?.id ?? update?.callback_query?.message?.chat?.id;
     const fromId = update?.message?.from?.id ?? update?.callback_query?.from?.id;

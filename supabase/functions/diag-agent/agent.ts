@@ -3,15 +3,7 @@
 import Anthropic from "npm:@anthropic-ai/sdk@1.19.0";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { DIAG_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT } from "./prompts.ts";
-import {
-  costUsd,
-  findUnsourcedSpecs,
-  isUuid,
-  LEVEL_LABEL,
-  todayMalaysia,
-  totalInputTokens,
-  type UsageLike,
-} from "./lib.ts";
+import { findUnsourcedSpecs, isUuid, LEVEL_LABEL, numbersSubset, responseCost, todayMalaysia } from "./lib.ts";
 
 export type CaseRow = {
   id: string;
@@ -31,14 +23,25 @@ export type CaseRow = {
 
 export type Actor = { profileId: string; name: string; telegramUserId: number; isAdmin: boolean };
 
-export type AgentResult = {
-  text: string;
-  model: string;
-  tokensIn: number;
-  tokensOut: number;
-  cost: number;
-  flaggedSpecs: string[];
-};
+// Kos dan token dikumpul di sini sepanjang giliran, supaya pemanggil boleh log kos walaupun giliran gagal.
+export type Meter = { model: string; tokensIn: number; tokensOut: number; cost: number };
+
+export function newMeter(model = ""): Meter {
+  return { model, tokensIn: 0, tokensOut: 0, cost: 0 };
+}
+
+function addUsage(meter: Meter, requestedModel: string, response: { model?: string; usage: unknown }) {
+  const served = response.model || requestedModel;
+  const r = responseCost(requestedModel, served, response.usage as Parameters<typeof responseCost>[2]);
+  meter.model = served;
+  meter.tokensIn += r.tokensIn;
+  meter.tokensOut += r.tokensOut;
+  meter.cost = Math.round((meter.cost + r.cost) * 100000) / 100000;
+}
+
+export type AgentResult = { text: string; flaggedSpecs: string[] };
+
+export class AgentTimeout extends Error {}
 
 const MAX_TOOL_ROUNDS = 6;
 const HISTORY_LIMIT = 40;
@@ -186,12 +189,22 @@ const TOOLS: Anthropic.Tool[] = [
 
 type ToolOutcome = { content: string; isError?: boolean };
 
+type RefRow = { id: string; value: string; unit: string | null; condition: string | null };
+
 type Ctx = {
   db: SupabaseClient;
   caseRow: CaseRow;
   actor: Actor;
-  corpus: string[]; // teks yang boleh jadi sumber nombor (rujukan, input juruteknik, data kes)
+  // Sumber nombor yang dibenarkan: teks juruteknik + nilai baris rujukan disahkan sahaja.
+  corpus: string[];
+  // Baris rujukan yang boleh dirujuk oleh langkah: dipulangkan search_reference giliran ini,
+  // atau sudah dilekat pada langkah kes ini sebelum ini.
+  refs: Map<string, RefRow>;
 };
+
+function refText(r: RefRow) {
+  return [r.value, r.unit, r.condition].filter(Boolean).join(" ");
+}
 
 function str(value: unknown, max = 2000): string {
   return String(value ?? "").trim().slice(0, max);
@@ -268,6 +281,16 @@ async function toolSearchReference(ctx: Ctx, input: Record<string, unknown>): Pr
   if (!rows.length) {
     return { content: "Tiada padanan dalam rujukan yang disahkan. Tulis: tiada dalam rujukan, semak manual." };
   }
+  for (const r of rows) {
+    const ref = {
+      id: String(r.id),
+      value: String(r.value ?? ""),
+      unit: (r.unit as string) ?? null,
+      condition: (r.condition as string) ?? null,
+    };
+    ctx.refs.set(ref.id, ref);
+    ctx.corpus.push(refText(ref));
+  }
   const lines = rows.map((r) =>
     JSON.stringify({
       id: r.id,
@@ -282,7 +305,6 @@ async function toolSearchReference(ctx: Ctx, input: Record<string, unknown>): Pr
       source: r.source,
     })
   );
-  ctx.corpus.push(lines.join("\n"));
   return { content: lines.join("\n") };
 }
 
@@ -325,46 +347,62 @@ async function toolSearchPastCases(ctx: Ctx, input: Record<string, unknown>): Pr
   };
 }
 
+async function nextStepNo(ctx: Ctx): Promise<number> {
+  const { data: last } = await ctx.db.from("diag_steps").select("step_no").eq("case_id", ctx.caseRow.id)
+    .order("step_no", { ascending: false }).limit(1).maybeSingle();
+  return (last?.step_no ?? 0) + 1;
+}
+
 async function toolSaveSteps(ctx: Ctx, input: Record<string, unknown>): Promise<ToolOutcome> {
   const steps = Array.isArray(input.steps) ? input.steps.slice(0, 4) : [];
   if (!steps.length) return { content: "Tiada langkah.", isError: true };
-  const { data: last } = await ctx.db.from("diag_steps").select("step_no").eq("case_id", ctx.caseRow.id)
-    .order("step_no", { ascending: false }).limit(1).maybeSingle();
-  let next = (last?.step_no ?? 0) + 1;
   const notes: string[] = [];
-  const rows = [];
-  for (const raw of steps as Record<string, unknown>[]) {
+  const accepted: { test: string; purpose: string; expected: string | null; reference_id: string | null }[] = [];
+  for (const [index, raw] of (steps as Record<string, unknown>[]).entries()) {
+    const label = `Langkah cadangan ${index + 1}`;
     const test = str(raw.test);
     const purpose = str(raw.purpose);
-    if (!test || !purpose) continue;
-    let expected: string | null = str(raw.expected, 500) || null;
-    let referenceId: string | null = isUuid(raw.reference_id) ? String(raw.reference_id) : null;
-    if (referenceId) {
-      const { data: ref } = await ctx.db.from("diag_reference_verified").select("id").eq("id", referenceId)
-        .maybeSingle();
-      if (!ref) {
-        notes.push(`Langkah ${next}: reference_id tiada dalam rujukan disahkan, nilai jangkaan dibuang.`);
-        referenceId = null;
-      }
+    if (!test || !purpose) {
+      notes.push(`${label}: test/purpose kosong, tidak disimpan.`);
+      continue;
     }
-    if (expected && !referenceId) {
-      if (!notes.some((n) => n.startsWith(`Langkah ${next}:`))) {
-        notes.push(`Langkah ${next}: nilai jangkaan tanpa rujukan dibuang (Rule 3).`);
-      }
+    let expected: string | null = str(raw.expected, 500) || null;
+    const ref = isUuid(raw.reference_id) ? ctx.refs.get(String(raw.reference_id)) ?? null : null;
+    if (raw.reference_id && !ref) {
+      notes.push(`${label}: reference_id bukan dari search_reference kes ini, nilai jangkaan dibuang.`);
+    }
+    if (expected && (!ref || !numbersSubset(expected, refText(ref)))) {
+      if (ref) notes.push(`${label}: nilai jangkaan tidak sama dengan baris rujukan, dibuang.`);
+      else if (!raw.reference_id) notes.push(`${label}: nilai jangkaan tanpa rujukan dibuang (Rule 3).`);
       expected = null;
     }
-    rows.push({
-      case_id: ctx.caseRow.id,
-      step_no: next++,
-      test,
-      purpose,
-      expected,
-      reference_id: referenceId,
-    });
+    const allowed = ctx.corpus.join("\n") + (ref ? "\n" + refText(ref) : "");
+    const flagged = findUnsourcedSpecs(`${test}\n${purpose}`, allowed);
+    if (flagged.length) {
+      notes.push(
+        `${label} DITOLAK: nombor tanpa rujukan (${flagged.join(", ")}). Tulis semula tanpa nombor itu, atau cari dengan search_reference dulu.`,
+      );
+      continue;
+    }
+    accepted.push({ test, purpose, expected, reference_id: ref ? ref.id : null });
   }
-  if (!rows.length) return { content: "Langkah tiada test/purpose.", isError: true };
-  const { error } = await ctx.db.from("diag_steps").insert(rows);
-  if (error) return { content: `Gagal simpan langkah: ${error.message}`, isError: true };
+  if (!accepted.length) return { content: `Tiada langkah disimpan. ${notes.join(" ")}`, isError: true };
+
+  // step_no unik bagi setiap kes (index diag_steps_case_step_no_key). Cuba semula jika bertembung
+  // dengan juruteknik lain yang simpan langkah pada masa sama.
+  let saved = "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const start = await nextStepNo(ctx);
+    const rows = accepted.map((a, i) => ({ case_id: ctx.caseRow.id, step_no: start + i, ...a }));
+    const { error } = await ctx.db.from("diag_steps").insert(rows);
+    if (!error) {
+      saved = rows.map((r) => r.step_no).join(", ");
+      break;
+    }
+    if (error.code !== "23505") return { content: `Gagal simpan langkah: ${error.message}`, isError: true };
+  }
+  if (!saved) return { content: "Gagal simpan langkah (nombor langkah bertembung). Cuba lagi.", isError: true };
+
   if (ctx.caseRow.status === "buka") {
     await ctx.db.from("diag_cases").update({ status: "menunggu_ujian" }).eq("id", ctx.caseRow.id).eq(
       "status",
@@ -372,10 +410,9 @@ async function toolSaveSteps(ctx: Ctx, input: Record<string, unknown>): Promise<
     );
     await reloadCase(ctx);
   }
-  const saved = rows.map((r) => r.step_no).join(", ");
   return {
     content: `Langkah disimpan sebagai nombor ${saved}.${
-      notes.length ? ` PERHATIAN: ${notes.join(" ")} Jangan tulis nilai itu dalam jawapan.` : ""
+      notes.length ? ` PERHATIAN: ${notes.join(" ")} Jangan tulis nilai yang dibuang dalam jawapan.` : ""
     }`,
   };
 }
@@ -431,9 +468,16 @@ async function toolSaveHypotheses(ctx: Ctx, input: Record<string, unknown>): Pro
   const stepsWithResult = new Set((results ?? []).map((r) => r.step_id as string));
   const notes: string[] = [];
   const rows = [];
+  const corpus = ctx.corpus.join("\n");
   for (const raw of list as Record<string, unknown>[]) {
     const cause = str(raw.cause, 500);
     if (!cause) continue;
+    const evidence = str(raw.evidence, 1000);
+    const flagged = findUnsourcedSpecs(`${cause}\n${evidence}`, corpus);
+    if (flagged.length) {
+      notes.push(`"${cause}" DITOLAK: nombor tanpa rujukan (${flagged.join(", ")}). Tulis semula tanpa nombor itu.`);
+      continue;
+    }
     let level = ["disahkan", "mungkin", "boleh_jadi"].includes(String(raw.level)) ? String(raw.level) : "boleh_jadi";
     const stepIds = (Array.isArray(raw.step_nos) ? raw.step_nos : [])
       .map((n) => steps.get(Number(n))?.id)
@@ -442,15 +486,9 @@ async function toolSaveHypotheses(ctx: Ctx, input: Record<string, unknown>): Pro
       level = "mungkin";
       notes.push(`"${cause}" diturunkan ke Mungkin: tiada keputusan ujian pada langkah yang dirujuk.`);
     }
-    rows.push({
-      case_id: ctx.caseRow.id,
-      cause,
-      level,
-      evidence: str(raw.evidence, 1000) || null,
-      step_ids: stepIds,
-    });
+    rows.push({ case_id: ctx.caseRow.id, cause, level, evidence: evidence || null, step_ids: stepIds });
   }
-  if (!rows.length) return { content: "Tiada punca sah.", isError: true };
+  if (!rows.length) return { content: `Tiada punca disimpan. ${notes.join(" ")}`, isError: true };
   const { error } = await ctx.db.from("diag_hypotheses").insert(rows);
   if (error) return { content: `Gagal simpan punca: ${error.message}`, isError: true };
   return {
@@ -547,12 +585,41 @@ export async function buildCaseContext(db: SupabaseClient, caseRow: CaseRow, max
   return lines.join("\n");
 }
 
+// Rekod ralat yang dilog (untuk kos) bermula dengan penanda ini dan tidak dihantar semula kepada model.
+export const ERROR_LOG_PREFIX = "[ralat]";
+
 async function loadHistory(db: SupabaseClient, caseId: string): Promise<Anthropic.MessageParam[]> {
   const { data } = await db.from("diag_messages").select("role, content, created_at").eq("case_id", caseId)
     .order("created_at", { ascending: false }).limit(HISTORY_LIMIT);
-  const rows = (data ?? []).reverse().filter((m) => m.content && (m.role === "user" || m.role === "assistant"));
-  while (rows.length && rows[0].role !== "user") rows.shift();
-  return rows.map((m) => ({ role: m.role as "user" | "assistant", content: String(m.content) }));
+  const rows = (data ?? []).reverse().filter((m) =>
+    m.content && (m.role === "user" || m.role === "assistant") && !String(m.content).startsWith(ERROR_LOG_PREFIX)
+  );
+  const history = rows.map((m) => ({ role: m.role as "user" | "assistant", content: String(m.content) }));
+  // Mesej pertama mesti user. Jawapan pembukaan kes tidak ada mesej user yang dilog sebelumnya.
+  if (history.length && history[0].role !== "user") history.unshift({ role: "user", content: "(Kes dibuka.)" });
+  return history;
+}
+
+// Sumber nombor yang dibenarkan dari pangkalan data: keputusan ujian yang juruteknik isi, dan
+// nilai baris rujukan yang sudah dilekat pada langkah kes ini.
+async function loadAllowedSources(ctx: Ctx) {
+  const [{ data: results }, { data: steps }] = await Promise.all([
+    ctx.db.from("diag_test_results").select("value, unit").eq("case_id", ctx.caseRow.id),
+    ctx.db.from("diag_steps").select("reference_id").eq("case_id", ctx.caseRow.id).not("reference_id", "is", null),
+  ]);
+  for (const r of results ?? []) ctx.corpus.push(`${r.value ?? ""} ${r.unit ?? ""}`);
+  const ids = [...new Set((steps ?? []).map((s) => s.reference_id as string))];
+  if (ids.length) {
+    const { data: refs } = await ctx.db.from("diag_reference_verified").select("id, value, unit, condition").in(
+      "id",
+      ids,
+    );
+    for (const r of refs ?? []) {
+      const ref = { id: r.id, value: r.value, unit: r.unit, condition: r.condition } as RefRow;
+      ctx.refs.set(ref.id, ref);
+      ctx.corpus.push(refText(ref));
+    }
+  }
 }
 
 export class AgentRefusal extends Error {}
@@ -560,76 +627,66 @@ export class AgentRefusal extends Error {}
 function anthropicClient() {
   const apiKey = Deno.env.get("DIAG_ANTHROPIC_API_KEY") ?? "";
   if (!apiKey) throw new Error("Secret DIAG_ANTHROPIC_API_KEY belum diset.");
-  return new Anthropic({ apiKey, maxRetries: 2, timeout: 90_000 });
+  // Satu cubaan semula sahaja; masa keseluruhan dikawal oleh deadline giliran.
+  return new Anthropic({ apiKey, maxRetries: 1 });
 }
 
 // Satu giliran agent: history kes + mesej baru -> jawapan (dengan tools).
-// userText mesti SUDAH dilog ke diag_messages oleh pemanggil (history dibaca dari DB).
+// Jika userLogged = true, mesej juruteknik sudah dilog ke diag_messages (dan berada di hujung history).
+// Kos dikumpul dalam `meter` walaupun giliran gagal separuh jalan.
 export async function runAgentTurn(opts: {
   db: SupabaseClient;
   caseRow: CaseRow;
   actor: Actor;
   userText: string;
+  userLogged: boolean;
   maxMessages: number;
+  meter: Meter;
+  deadline: number; // epoch ms
 }): Promise<AgentResult> {
   const client = anthropicClient();
   const model = Deno.env.get("DIAG_MODEL") || "claude-sonnet-5-5";
-  const ctx: Ctx = { db: opts.db, caseRow: opts.caseRow, actor: opts.actor, corpus: [] };
+  const ctx: Ctx = { db: opts.db, caseRow: opts.caseRow, actor: opts.actor, corpus: [], refs: new Map() };
 
   const history = await loadHistory(opts.db, opts.caseRow.id);
-  // Mesej terakhir dalam history ialah mesej juruteknik yang baru dilog; ganti dengan versi berkonteks.
-  if (history.length && history[history.length - 1].role === "user") history.pop();
+  if (opts.userLogged && history.length && history[history.length - 1].role === "user") history.pop();
   const context = await buildCaseContext(opts.db, opts.caseRow, opts.maxMessages);
-  ctx.corpus.push(context);
   for (const m of history) if (m.role === "user") ctx.corpus.push(String(m.content));
   ctx.corpus.push(opts.userText);
+  await loadAllowedSources(ctx);
 
   const messages: Anthropic.Beta.BetaMessageParam[] = [
     ...history,
-    {
-      role: "user",
-      content: `${context}\n\n[MESEJ ${opts.actor.name}]\n${opts.userText}`,
-    },
+    { role: "user", content: `${context}\n\n[MESEJ ${opts.actor.name}]\n${opts.userText}` },
   ];
 
-  let usedModel = model;
-  let tokensIn = 0;
-  let tokensOut = 0;
-  let cost = 0;
   let finalText = "";
-
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const lastRound = round === MAX_TOOL_ROUNDS - 1;
+    const remaining = opts.deadline - Date.now();
+    if (remaining < 10_000) throw new AgentTimeout("Masa proses tamat sebelum jawapan siap. Cuba hantar semula.");
+    // Pusingan terakhir (had pusingan atau masa hampir tamat): paksa jawapan teks tanpa tool.
+    const lastRound = round === MAX_TOOL_ROUNDS - 1 || remaining < 35_000;
     const response = await client.beta.messages.create({
       model,
-      max_tokens: 8000,
+      max_tokens: 6000,
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       system: [{ type: "text", text: DIAG_SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
       tools: TOOLS,
       tool_choice: lastRound ? { type: "none" } : { type: "auto" },
       output_config: { effort: "medium" },
+      // Cache automatik pada blok terakhir: pusingan tool seterusnya dalam giliran yang sama baca semula
+      // prefix ini. Antara giliran (biasanya > 5 minit) cache tidak dijangka kena.
       cache_control: { type: "ephemeral" },
       messages,
-    });
-
-    usedModel = response.model || model;
-    const usage = response.usage as unknown as UsageLike;
-    tokensIn += totalInputTokens(usage);
-    tokensOut += usage.output_tokens ?? 0;
-    cost += costUsd(usedModel, usage);
+    }, { timeout: Math.max(remaining - 5_000, 5_000) });
+    addUsage(opts.meter, model, response);
 
     if (response.stop_reason === "refusal") {
       throw new AgentRefusal("Claude menolak permintaan ini (refusal). Cuba tulis semula soalan dengan lebih spesifik.");
     }
 
-    const text = response.content
-      .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
-      .map((b) => b.text)
-      .join("\n")
-      .trim();
-
-    if (response.stop_reason === "tool_use") {
+    if (response.stop_reason === "tool_use" && !lastRound) {
       messages.push({ role: "assistant", content: response.content as Anthropic.Beta.BetaContentBlockParam[] });
       const toolResults: Anthropic.Beta.BetaToolResultBlockParam[] = [];
       for (const block of response.content) {
@@ -646,52 +703,59 @@ export async function runAgentTurn(opts: {
       continue;
     }
 
-    finalText = text;
+    finalText = response.content
+      .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
+      .map((b) => b.text)
+      .join("\n")
+      .trim();
     if (response.stop_reason === "max_tokens") finalText += "\n\n(Jawapan terpotong kerana terlalu panjang.)";
     break;
   }
 
   if (!finalText) finalText = "Maaf, tiada jawapan dihasilkan. Cuba hantar semula mesej.";
-
-  const flaggedSpecs = findUnsourcedSpecs(finalText, ctx.corpus.join("\n"));
-  return {
-    text: finalText,
-    model: usedModel,
-    tokensIn,
-    tokensOut,
-    cost: Math.round(cost * 100000) / 100000,
-    flaggedSpecs,
-  };
+  return { text: finalText, flaggedSpecs: findUnsourcedSpecs(finalText, ctx.corpus.join("\n")) };
 }
 
 // Ringkasan kes semasa tutup (Haiku 5.5). Hanya fakta dari data kes.
-export async function summariseCase(db: SupabaseClient, caseRow: CaseRow, cause: string, fixDone: string) {
+export async function summariseCase(opts: {
+  db: SupabaseClient;
+  caseRow: CaseRow;
+  actor: Actor;
+  cause: string;
+  fixDone: string;
+  meter: Meter;
+  deadline: number;
+}) {
   const client = anthropicClient();
   const model = Deno.env.get("DIAG_SUMMARY_MODEL") || "claude-haiku-5-5";
-  const context = await buildCaseContext(db, caseRow, 0);
+  const context = await buildCaseContext(opts.db, opts.caseRow, 0);
+  const remaining = opts.deadline - Date.now();
+  if (remaining < 10_000) throw new AgentTimeout("Masa proses tamat sebelum ringkasan dibuat.");
   const response = await client.messages.create({
     model,
-    max_tokens: 1500,
+    max_tokens: 4000,
     system: [{ type: "text", text: SUMMARY_SYSTEM_PROMPT }],
     output_config: { effort: "low" },
     messages: [{
       role: "user",
-      content: `${context}\n\nPunca (juruteknik): ${cause}\nKerja dibuat: ${fixDone || "-"}`,
+      content: `${context}\n\nPunca (juruteknik): ${opts.cause}\nKerja dibuat: ${opts.fixDone || "-"}`,
     }],
-  });
-  const usage = response.usage as unknown as UsageLike;
+  }, { timeout: Math.max(remaining - 5_000, 5_000) });
+  addUsage(opts.meter, model, response);
   if (response.stop_reason === "refusal") throw new AgentRefusal("Ringkasan ditolak oleh Claude.");
   const text = response.content
     .filter((b): b is Anthropic.TextBlock => b.type === "text")
     .map((b) => b.text)
     .join("\n")
     .trim();
-  return {
-    text,
-    model: response.model || model,
-    tokensIn: totalInputTokens(usage),
-    tokensOut: usage.output_tokens ?? 0,
-    cost: costUsd(response.model || model, usage),
-  };
+  if (!text || response.stop_reason === "max_tokens") {
+    throw new Error(response.stop_reason === "max_tokens" ? "Ringkasan terpotong (had token)." : "Ringkasan kosong.");
+  }
+  // Semakan nombor: sumber = teks juruteknik, keputusan ujian, rujukan pada langkah.
+  const ctx: Ctx = { db: opts.db, caseRow: opts.caseRow, actor: opts.actor, corpus: [], refs: new Map() };
+  const history = await loadHistory(opts.db, opts.caseRow.id);
+  for (const m of history) if (m.role === "user") ctx.corpus.push(String(m.content));
+  ctx.corpus.push(opts.cause, opts.fixDone);
+  await loadAllowedSources(ctx);
+  return { text, flaggedSpecs: findUnsourcedSpecs(text, ctx.corpus.join("\n")) };
 }
-
