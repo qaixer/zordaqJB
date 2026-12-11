@@ -1,11 +1,14 @@
 -- Modul Pembantu Diagnostik AI, Fasa 0 (Prompt A dalam plan 11 Dis 2026).
 --
--- Tambah 8 table baru berprefix diag_, satu view, tiga trigger function dan extension pg_trgm.
+-- Tambah 8 table baru berprefix diag_, satu view, tujuh trigger function dan extension pg_trgm.
 -- TIADA perubahan pada table, function, trigger, policy atau edge function sedia ada.
 -- job_cards, vehicles, car_models dan profiles hanya dirujuk melalui foreign key.
 --
 -- Kesan payroll: tiada. Payroll tak baca table diag_. FK ke profiles guna
 -- on delete set null / cascade, jadi padam staff tak tersekat oleh table baru.
+--
+-- Nota carian: operator trigram (%, similarity) duduk dalam schema extensions. Function
+-- RPC baru yang guna trigram perlu set search_path = public, extensions.
 --
 -- Akses: RLS hidup pada semua table diag_. Hanya admin (is_admin()) ada policy.
 -- Edge function diag-agent (fasa 1) guna service role, jadi tiada policy staff lagi.
@@ -37,6 +40,32 @@ create table public.diag_reference_data (
   constraint diag_reference_verified_pair
     check ((verified_by is null) = (verified_at is null))
 );
+
+-- Bila isi baris yang sudah disahkan berubah, ia jadi belum disahkan semula (Rule 3).
+-- Butang "Sahkan" yang hanya ubah verified_by/verified_at tidak terkesan.
+create or replace function public.diag_reference_unverify_on_edit()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if (new.car_model_id, new.engine_variant, new.category, new.item, new.value,
+      new.unit, new.condition, new.source)
+     is distinct from
+     (old.car_model_id, old.engine_variant, old.category, old.item, old.value,
+      old.unit, old.condition, old.source) then
+    new.verified_by = null;
+    new.verified_at = null;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.diag_reference_unverify_on_edit() from public, anon, authenticated;
+
+create trigger diag_reference_unverify_on_edit
+before update on public.diag_reference_data
+for each row execute procedure public.diag_reference_unverify_on_edit();
 
 create index diag_reference_model_category_idx
   on public.diag_reference_data (car_model_id, category);
@@ -82,30 +111,74 @@ create index diag_cases_fts_idx
     to_tsvector('simple', coalesce(symptoms, '') || ' ' || coalesce(conditions, ''))
   );
 
--- Normalkan plate_no guna normalize_plate_no sedia ada. Jika kosong, ambil dari job card.
-create or replace function public.diag_cases_normalise_plate()
+-- Plate sentiasa disalin dari job card (bukan dari input), supaya kes tak lari dari job card.
+-- plate_no ialah salinan masa kes dibuka/dikemas kini. Jika plate job card dibetulkan
+-- kemudian, sumber sebenar tetap job_cards: carian sejarah patut join melalui job_card_id.
+-- Kes hanya boleh dibuka (atau dipindah) pada job card yang belum 'Collected'.
+create or replace function public.diag_cases_sync_job_card()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_plate text;
+  v_status text;
+begin
+  select public.normalize_plate_no(jc.plate_no), jc.status
+    into v_plate, v_status
+  from public.job_cards jc
+  where jc.id = new.job_card_id;
+
+  if not found then
+    raise exception 'Job card tidak dijumpai.';
+  end if;
+
+  if (tg_op = 'INSERT' or new.job_card_id is distinct from old.job_card_id)
+     and v_status = 'Collected' then
+    raise exception 'Job card ini sudah Collected. Kes diagnostik perlukan job card yang masih terbuka.';
+  end if;
+
+  if coalesce(v_plate, '') = '' then
+    raise exception 'Nombor pendaftaran diperlukan.';
+  end if;
+
+  new.plate_no = v_plate;
+  return new;
+end;
+$$;
+
+revoke all on function public.diag_cases_sync_job_card() from public, anon, authenticated;
+
+create trigger diag_cases_sync_job_card
+before insert or update of plate_no, job_card_id on public.diag_cases
+for each row execute procedure public.diag_cases_sync_job_card();
+
+-- Status kes: closed_at diisi automatik bila kes ditutup/dibatal, dikosongkan bila dibuka semula.
+-- 'selesai' hanya dibenarkan bila punca dalam diag_confirmed_causes sudah disahkan (verified_by).
+create or replace function public.diag_cases_status_guard()
 returns trigger
 language plpgsql
 set search_path = public
 as $$
 begin
-  new.plate_no = public.normalize_plate_no(new.plate_no);
-  if new.plate_no = '' then
-    select public.normalize_plate_no(jc.plate_no) into new.plate_no
-    from public.job_cards jc where jc.id = new.job_card_id;
+  if new.status in ('menunggu_semakan', 'selesai', 'batal') then
+    new.closed_at = coalesce(new.closed_at, now());
+  else
+    new.closed_at = null;
   end if;
-  if coalesce(new.plate_no, '') = '' then
-    raise exception 'Nombor pendaftaran diperlukan.';
+
+  if new.status = 'selesai' and not exists (
+    select 1 from public.diag_confirmed_causes cc
+    where cc.case_id = new.id and cc.verified_by is not null
+  ) then
+    raise exception 'Kes hanya boleh jadi selesai selepas punca disahkan.';
   end if;
+
   return new;
 end;
 $$;
 
-revoke all on function public.diag_cases_normalise_plate() from public, anon, authenticated;
-
-create trigger diag_cases_normalise_plate
-before insert or update of plate_no, job_card_id on public.diag_cases
-for each row execute procedure public.diag_cases_normalise_plate();
+revoke all on function public.diag_cases_status_guard() from public, anon, authenticated;
 
 -- Normalkan kod DTC: huruf besar, buang ruang, buang kosong dan pendua (susunan asal kekal).
 create or replace function public.diag_cases_normalise_dtcs()
@@ -132,6 +205,10 @@ revoke all on function public.diag_cases_normalise_dtcs() from public, anon, aut
 create trigger diag_cases_normalise_dtcs
 before insert or update of dtcs on public.diag_cases
 for each row execute procedure public.diag_cases_normalise_dtcs();
+
+create trigger diag_cases_status_guard
+before insert or update of status, closed_at on public.diag_cases
+for each row execute procedure public.diag_cases_status_guard();
 
 -- 3) Langkah ujian yang agent cadang -----------------------------------------------
 create table public.diag_steps (
@@ -163,6 +240,29 @@ create table public.diag_test_results (
   constraint diag_test_results_flag_check
     check (flag is null or flag in ('normal', 'tak_normal', 'tak_pasti'))
 );
+
+-- step_id mesti langkah dari kes yang sama.
+create or replace function public.diag_test_results_check_step()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if new.step_id is not null and not exists (
+    select 1 from public.diag_steps st
+    where st.id = new.step_id and st.case_id = new.case_id
+  ) then
+    raise exception 'Langkah ujian ini bukan dari kes yang sama.';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.diag_test_results_check_step() from public, anon, authenticated;
+
+create trigger diag_test_results_check_step
+before insert or update of step_id, case_id on public.diag_test_results
+for each row execute procedure public.diag_test_results_check_step();
 
 create index diag_test_results_case_idx on public.diag_test_results (case_id, created_at);
 create index diag_test_results_step_idx on public.diag_test_results (step_id);

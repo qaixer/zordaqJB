@@ -80,7 +80,7 @@ Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `tel
 **Diagnostik AI** (prefix `diag_`, modul baru; hanya baca `job_cards`, `vehicles`, `car_models`, `profiles`)
 | Table | Fungsi |
 |---|---|
-| `diag_cases` | Satu kes diagnostik: `job_card_id` (wajib, FK job_cards), plate_no (dinormalkan), car_model_id/car_desc, engine_variant, mileage_km, dtcs text[], symptoms, conditions, status `buka`/`menunggu_ujian`/`menunggu_semakan`/`selesai`/`batal`, channel `telegram`/`app`, message_count |
+| `diag_cases` | Satu kes diagnostik: `job_card_id` (wajib, FK job_cards), plate_no (salinan dari job card; carian sejarah join melalui job_card_id), car_model_id/car_desc, engine_variant, mileage_km, dtcs text[], symptoms, conditions, status `buka`/`menunggu_ujian`/`menunggu_semakan`/`selesai`/`batal`, channel `telegram`/`app`, message_count |
 | `diag_steps` | Langkah ujian yang agent cadang (test, purpose, expected, reference_id), status `dicadang`/`dibuat`/`dilangkau` |
 | `diag_test_results` | Keputusan ujian staff (value, unit, flag `normal`/`tak_normal`/`tak_pasti`) |
 | `diag_hypotheses` | Senarai punca, level `disahkan`/`mungkin`/`boleh_jadi`, evidence, step_ids |
@@ -89,7 +89,7 @@ Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `tel
 | `diag_telegram_users` | telegram_user_id → profiles (unique) |
 | `diag_messages` | Log mesej + model, tokens_in/out, cost_usd |
 
-View: `diag_reference_verified` (security_invoker; verified_by not null & is_active). Function/trigger: `diag_cases_normalise_plate`, `diag_cases_normalise_dtcs` (huruf besar, buang pendua), `diag_messages_bump_case_count` (naikkan `diag_cases.message_count` setiap mesej role `user`). Extension: `pg_trgm` (schema `extensions`). RLS: admin penuh sahaja; edge function `diag-agent` (fasa 1) guna service role.
+View: `diag_reference_verified` (security_invoker; verified_by not null & is_active). Function/trigger: `diag_cases_sync_job_card` (plate sentiasa disalin dari job card, tolak job card `Collected`), `diag_cases_status_guard` (`closed_at` automatik, `selesai` wajib punca disahkan), `diag_reference_unverify_on_edit` (edit isi baris = belum disahkan semula), `diag_test_results_check_step` (langkah mesti dari kes sama), `diag_cases_normalise_dtcs` (huruf besar, buang pendua), `diag_messages_bump_case_count` (naikkan `diag_cases.message_count` setiap mesej role `user`). Extension: `pg_trgm` (schema `extensions`). RLS: admin penuh sahaja; edge function `diag-agent` (fasa 1) guna service role.
 
 ### 🟠 PAYROLL — milik repo `zordaq-payroll` (semua bermula `payroll_`)
 | Table | Fungsi |
