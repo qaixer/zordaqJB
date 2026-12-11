@@ -74,3 +74,10 @@ test('CSV tanpa kolum wajib ditolak', () => {
   assert.ok(parseReferenceCsv('Brand,Model,Item\nProton,X70,MAP', carModels).error.includes('source'))
   assert.ok(parseReferenceCsv('', carModels).error)
 })
+
+test('CSV: model samar (variant sama selepas buang nama model) ditolak', () => {
+  const models = [...carModels, { id: 'x50b', brand: 'Proton', model: 'X50', variant: '1.5 TGDi' }]
+  const { rows } = parseReferenceCsv('brand,model,variant,category,item,value,source\nProton,X50,1.5 TGDi,torque,Plug,25,Manual', models)
+  assert.equal(rows[0].payload.car_model_id, null)
+  assert.ok(rows[0].errors[0].includes('lebih dari satu'))
+})

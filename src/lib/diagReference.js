@@ -102,10 +102,15 @@ function headerKey(text) {
   return HEADER_ALIASES[String(text || '').trim().toLowerCase().replace(/[_\s]+/g, ' ')] || null
 }
 
+const AMBIGUOUS = Symbol('ambiguous')
+
 function modelLookup(carModels = []) {
+  // Dua model boleh jadi kunci sama selepas buang nama model dari variant
+  // ("X50 1.5 TGDi" dan "1.5 TGDi"). Tanda sebagai samar supaya baris CSV ditolak, bukan diteka.
   const map = new Map()
   for (const item of carModels) {
-    map.set(carModelKey(item.brand, item.model, stripModelFromVariant(item.model, item.variant)), item)
+    const key = carModelKey(item.brand, item.model, stripModelFromVariant(item.model, item.variant))
+    map.set(key, map.has(key) ? AMBIGUOUS : item)
   }
   return map
 }
@@ -133,8 +138,11 @@ export function parseReferenceCsv(text, carModels = [], existing = []) {
     if (brand || model || variant) {
       if (!brand || !model) errors.push('Brand dan model mesti diisi bersama (atau kosongkan ketiga-tiga untuk data umum)')
       else {
-        carModel = models.get(carModelKey(brand, model, stripModelFromVariant(model, variant))) || null
-        if (!carModel) errors.push(`Model "${[brand, model, variant].filter(Boolean).join(' ')}" tiada dalam senarai Car Model`)
+        const found = models.get(carModelKey(brand, model, stripModelFromVariant(model, variant))) || null
+        const label = [brand, model, variant].filter(Boolean).join(' ')
+        if (found === AMBIGUOUS) errors.push(`Model "${label}" sepadan dengan lebih dari satu Car Model; betulkan senarai Car Model dulu`)
+        else if (!found) errors.push(`Model "${label}" tiada dalam senarai Car Model`)
+        else carModel = found
       }
     }
     const payload = buildReferencePayload({ ...raw, car_model_id: carModel?.id || null })

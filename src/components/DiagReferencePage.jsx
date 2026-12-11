@@ -222,16 +222,21 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
     const row = verifying
     setBusy(true); setError('')
     let query = supabase.from(TABLE).update({ verified_by: user.id, verified_at: new Date().toISOString() }).eq('id', row.id).eq('is_active', true).is('verified_by', null)
-    // Teks panjang (pinout/prosedur) tidak dimasukkan dalam URL; ia disemak selepas update di bawah.
+    // Teks sangat panjang (pinout/prosedur) tidak dimasukkan dalam URL; ia disemak selepas update di bawah.
     for (const field of CONTENT_FIELDS) {
       if (row[field] == null) query = query.is(field, null)
-      else if (String(row[field]).length <= 300) query = query.eq(field, row[field])
+      else if (String(row[field]).length <= 1500) query = query.eq(field, row[field])
     }
     const result = await query.select(COLUMNS)
     if (!result.error && result.data?.length && contentChanged(row, result.data[0])) {
       // Isi di database berbeza dari yang admin nampak: batalkan pengesahan tadi.
-      await supabase.from(TABLE).update({ verified_by: null, verified_at: null }).eq('id', row.id)
-      result.data = []
+      const undo = await supabase.from(TABLE).update({ verified_by: null, verified_at: null }).eq('id', row.id).select('id, verified_by')
+      setBusy(false); setVerifying(null)
+      if (undo.error || !undo.data?.length || undo.data[0].verified_by) {
+        setError(`AMARAN: baris "${row.item}" telah berubah sebelum disahkan, dan pengesahan gagal dibatalkan${undo.error ? ` (${undo.error.message})` : ''}. Tekan Edit pada baris itu dan simpan semula, atau Nyahaktif, supaya agent tidak guna data yang belum disemak.`)
+      } else setError('Baris ini telah berubah sebelum disahkan. Pengesahan dibatalkan dan senarai dimuat semula, semak dan cuba lagi.')
+      refresh()
+      return
     }
     setBusy(false); setVerifying(null)
     if (result.error) { setError(result.error.message); return }
