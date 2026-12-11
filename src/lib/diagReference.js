@@ -11,7 +11,7 @@ export const REFERENCE_CATEGORIES = ['pinout', 'voltan', 'rintangan', 'torque', 
 // Kolum isi (bukan status). Sama dengan senarai yang trigger semak.
 export const CONTENT_FIELDS = ['car_model_id', 'engine_variant', 'category', 'item', 'value', 'unit', 'condition', 'source']
 
-export const STATUS_LABELS = { unverified: 'Belum disahkan', verified: 'Disahkan', inactive: 'Tidak aktif' }
+export const STATUS_LABELS = { unverified: 'Unverified', verified: 'Verified', inactive: 'Inactive' }
 
 export function referenceStatus(row) {
   if (!row || row.is_active === false) return 'inactive'
@@ -53,10 +53,10 @@ export function buildReferencePayload(form = {}) {
 
 export function validateReferencePayload(payload) {
   const errors = []
-  if (!REFERENCE_CATEGORIES.includes(payload.category)) errors.push(`Kategori mesti salah satu: ${REFERENCE_CATEGORIES.join(', ')}`)
-  if (!payload.item) errors.push('Item wajib diisi')
-  if (!payload.value) errors.push('Nilai wajib diisi')
-  if (!payload.source) errors.push('Sumber wajib diisi (nama manual dan muka surat)')
+  if (!REFERENCE_CATEGORIES.includes(payload.category)) errors.push(`Category must be one of: ${REFERENCE_CATEGORIES.join(', ')}`)
+  if (!payload.item) errors.push('Item is required')
+  if (!payload.value) errors.push('Value is required')
+  if (!payload.source) errors.push('Source is required (manual name and page)')
   return errors
 }
 
@@ -139,10 +139,10 @@ function modelLookup(carModels = []) {
 // sedia ada (atau berulang dalam fail) ditanda duplicate dan tidak diimport.
 export function parseReferenceCsv(text, carModels = [], existing = []) {
   const table = parseCsv(text)
-  if (!table.length) return { error: 'Fail CSV kosong.' }
+  if (!table.length) return { error: 'The CSV file is empty.' }
   const header = table[0].map(headerKey)
   const missing = ['category', 'item', 'value', 'source'].filter((col) => !header.includes(col))
-  if (missing.length) return { error: `Kolum wajib tiada: ${missing.join(', ')}. Kolum yang disokong: ${CSV_COLUMNS.join(', ')}.` }
+  if (missing.length) return { error: `Missing required columns: ${missing.join(', ')}. Supported columns: ${CSV_COLUMNS.join(', ')}.` }
   const models = modelLookup(carModels)
   const seen = new Set(existing.map(referenceKey))
   const rows = []
@@ -155,20 +155,20 @@ export function parseReferenceCsv(text, carModels = [], existing = []) {
     const model = clean(raw.model)
     const variant = clean(raw.variant)
     if (brand || model || variant) {
-      if (!brand || !model) errors.push('Brand dan model mesti diisi bersama (atau kosongkan ketiga-tiga untuk data umum)')
+      if (!brand || !model) errors.push('Brand and model must both be filled (or leave brand, model and variant empty for general data)')
       else {
         const found = (variant
           ? models.get(carModelKey(brand, model, stripModelFromVariant(model, variant)))
           : models.get(carModelKey(brand, model, '')) || models.get(`any:${carModelKey(brand, model, '')}`)) || null
         const label = [brand, model, variant].filter(Boolean).join(' ')
-        if (found === AMBIGUOUS) errors.push(variant ? `Model "${label}" sepadan dengan lebih dari satu Car Model; betulkan senarai Car Model dulu` : `Model "${label}" ada beberapa variant dalam Car Model; isi kolum variant`)
-        else if (!found && variant && models.has(`inactive:${carModelKey(brand, model, stripModelFromVariant(model, variant))}`)) errors.push(`Car Model "${label}" tidak aktif; aktifkan dulu dalam Car Model`)
-        else if (!found) errors.push(`Model "${label}" tiada dalam senarai Car Model`)
+        if (found === AMBIGUOUS) errors.push(variant ? `Model "${label}" matches more than one Car Model; fix the Car Model list first` : `Model "${label}" has several variants in Car Model; fill in the variant column`)
+        else if (!found && variant && models.has(`inactive:${carModelKey(brand, model, stripModelFromVariant(model, variant))}`)) errors.push(`Car Model "${label}" is inactive; activate it in Car Model first`)
+        else if (!found) errors.push(`Model "${label}" is not in the Car Model list`)
         else carModel = found
       }
     }
     const payload = buildReferencePayload({ ...raw, car_model_id: carModel?.id || null })
-    if (/^contoh\s*:/i.test(payload.item) || /^contoh\s*:/i.test(payload.source)) errors.push('Baris contoh dari template, tidak diimport')
+    if (/^(contoh|example)\s*:/i.test(payload.item) || /^(contoh|example)\s*:/i.test(payload.source)) errors.push('Example row from the template, not imported')
     errors.push(...validateReferencePayload(payload))
     let duplicate = false
     if (!errors.length) {
@@ -186,6 +186,6 @@ export function parseReferenceCsv(text, carModels = [], existing = []) {
 export function referenceCsvTemplate() {
   return [
     CSV_COLUMNS,
-    ['Proton', 'X70', '', '1.8 TGDi', 'voltan', 'Contoh: voltan bekalan sensor MAP', '5.0', 'V', 'Ignition ON, enjin mati', 'Contoh: Proton X70 Workshop Manual, bab EMS, ms 00'],
+    ['Proton', 'X70', '', '1.8 TGDi', 'voltan', 'Example: MAP sensor supply voltage', '5.0', 'V', 'Ignition ON, engine off', 'Example: Proton X70 Workshop Manual, EMS chapter, p. 00'],
   ]
 }

@@ -61,11 +61,11 @@ test('CSV: padan model, tolak model tak dikenali, data umum dibenarkan, pendua d
   assert.equal(rows[0].payload.car_model_id, 'x70')
   assert.equal(rows[1].payload.car_model_id, 'x50')
   assert.equal(rows[1].payload.category, 'torque')
-  assert.ok(rows[2].errors[0].includes('tiada dalam senarai Car Model'))
+  assert.ok(rows[2].errors[0].includes('not in the Car Model list'))
   assert.equal(rows[3].payload.car_model_id, null)
   assert.deepEqual(rows[3].errors, [])
   assert.equal(rows[4].duplicate, true)
-  assert.ok(rows[5].errors.some((e) => e.includes('Sumber')))
+  assert.ok(rows[5].errors.some((e) => e.includes('Source')))
   assert.equal(rows[6].duplicate, true)
   assert.equal(rows[6].line, 8)
 })
@@ -79,7 +79,7 @@ test('CSV: model samar (variant sama selepas buang nama model) ditolak', () => {
   const models = [...carModels, { id: 'x50b', brand: 'Proton', model: 'X50', variant: '1.5 TGDi' }]
   const { rows } = parseReferenceCsv('brand,model,variant,category,item,value,source\nProton,X50,1.5 TGDi,torque,Plug,25,Manual', models)
   assert.equal(rows[0].payload.car_model_id, null)
-  assert.ok(rows[0].errors[0].includes('lebih dari satu'))
+  assert.ok(rows[0].errors[0].includes('more than one'))
 })
 
 test('CSV: variant kosong padan brand+model jika hanya satu, samar jika banyak', () => {
@@ -87,13 +87,13 @@ test('CSV: variant kosong padan brand+model jika hanya satu, samar jika banyak',
   const csv = 'brand,model,variant,category,item,value,source\nProton,X50,,torque,Plug,25,Manual\nProton,X70,,torque,Plug,25,Manual'
   const { rows } = parseReferenceCsv(csv, models)
   assert.equal(rows[0].payload.car_model_id, 'x50')
-  assert.ok(rows[1].errors[0].includes('isi kolum variant'))
+  assert.ok(rows[1].errors[0].includes('fill in the variant column'))
 })
 
 test('CSV: baris contoh template ditolak', () => {
   const csv = referenceCsvTemplate().map((r) => r.join(',')).join('\n')
   const { rows } = parseReferenceCsv(csv, carModels)
-  assert.ok(rows[0].errors.some((e) => e.includes('contoh')))
+  assert.ok(rows[0].errors.some((e) => e.includes('Example row')))
 })
 
 test('formChanged: baris lama tidak dinormalkan tidak dikira berubah', () => {
@@ -106,5 +106,5 @@ test('CSV: model tidak aktif tidak dipadankan', () => {
   const models = [{ id: 'old', brand: 'Proton', model: 'Saga', variant: 'BLM', is_active: false }, { id: 'new', brand: 'Proton', model: 'Saga', variant: 'VVT' }]
   const { rows } = parseReferenceCsv('brand,model,variant,category,item,value,source\nProton,Saga,,torque,Plug,25,Manual\nProton,Saga,BLM,torque,Plug,25,Manual', models)
   assert.equal(rows[0].payload.car_model_id, 'new')
-  assert.ok(rows[1].errors[0].includes('tidak aktif'))
+  assert.ok(rows[1].errors[0].includes('is inactive'))
 })
