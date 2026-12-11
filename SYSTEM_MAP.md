@@ -5,7 +5,7 @@
 > Disemak terus dari Supabase & Vercel pada 6 Dis 2026. Bahagian sempadan payroll & peta frontend disemak semula dari kod repo workshop pada 6 Dis 2026.
 > 8 Dis 2026: tambah `car_models`, `vehicle_model_audit` dan `vehicles.car_model_id` (migration `20261208090000_car_models.sql`, sudah di live). `20261208100000_car_models_trim_variant.sql` buang nama model yang berulang dalam variant. `20261208120000_seed_perodua_models.sql` seed 29 model/generasi Perodua. `20261208110000_car_models_admin_delete.sql` benarkan admin padam model yang sedang digunakan (kereta jadi NULL, audit simpan id lama sebagai NULL).
 > 8 Dis 2026: tambah `job_cards.mileage_km` dan table `service_schedule_items` (jadual servis ikut mileage, data ProCare tanpa harga) — migration `20261208130000_service_schedule.sql`, sudah di live. Tab Edit jadual servis. `20261208140000_service_schedule_staff_edit.sql` (belum di live): staff boleh edit + `service_schedule_audit`.
-> 11 Dis 2026: modul Pembantu Diagnostik AI, 8 table `diag_*` + view `diag_reference_verified` + extension `pg_trgm` (migration `20261211130000_diag_tables.sql`, **belum di live**).
+> 11 Dis 2026: modul Pembantu Diagnostik AI, 8 table `diag_*` + view `diag_reference_verified` + extension `pg_trgm` (migration `20261211130000_diag_tables.sql`, sudah di live 11 Dis, versi live `20261211135636`).
 
 ## 1. Gambaran keseluruhan
 
