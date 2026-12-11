@@ -4,6 +4,7 @@ import Anthropic from "npm:@anthropic-ai/sdk@1.19.0";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { DIAG_SYSTEM_PROMPT, SUMMARY_SYSTEM_PROMPT } from "./prompts.ts";
 import {
+  extractDtcs,
   findUnsourcedSpecs,
   isUuid,
   LEVEL_LABEL,
@@ -254,7 +255,13 @@ async function toolGetVehicle(ctx: Ctx, input: Record<string, unknown>): Promise
 }
 
 async function toolUpdateCaseInfo(ctx: Ctx, input: Record<string, unknown>): Promise<ToolOutcome> {
+  // Setiap medan disemak berasingan: medan yang sah disimpan, yang ditolak dilapor satu per satu.
+  // Nilai mesti datang dari juruteknik (atau rekod job card / kenderaan), bukan tekaan model.
   const patch: Record<string, unknown> = {};
+  const rejected: string[] = [];
+  const corpus = ctx.corpus.join("\n");
+  const typedNumbers = numbersIn(ctx.technicianText);
+
   if (input.engine_variant !== undefined) {
     const variant = str(input.engine_variant, 120);
     let recordVariant: string | null = null;
@@ -264,44 +271,58 @@ async function toolUpdateCaseInfo(ctx: Ctx, input: Record<string, unknown>): Pro
       recordVariant = data?.variant ?? null;
     }
     if (!variantConfirmed(variant, ctx.technicianText, recordVariant)) {
-      return {
-        content:
-          "Varian enjin TIDAK disimpan: ia tiada dalam mesej juruteknik atau rekod kenderaan. Tanya juruteknik untuk sahkan varian dulu.",
-        isError: true,
-      };
-    }
-    patch.engine_variant = variant || null;
+      rejected.push("engine_variant (tiada dalam mesej juruteknik atau rekod kenderaan; tanya juruteknik dulu)");
+    } else if (findUnsourcedSpecs(variant, corpus + "\n" + (recordVariant ?? "")).length) {
+      rejected.push("engine_variant (mengandungi nombor spec tanpa sumber; simpan saiz dan kod enjin sahaja)");
+    } else patch.engine_variant = variant || null;
   }
+
   if (input.mileage_km !== undefined) {
     const km = Number(input.mileage_km);
-    if (!Number.isInteger(km) || km < 0 || km > 2000000) return { content: "mileage_km tidak sah.", isError: true };
-    patch.mileage_km = km;
+    let jobMileage: number | null = null;
+    const { data: job } = await ctx.db.from("job_cards").select("mileage_km").eq("id", ctx.caseRow.job_card_id)
+      .maybeSingle();
+    jobMileage = job?.mileage_km ?? null;
+    const typed = typedNumbers.has(String(km)) || (km % 1000 === 0 && typedNumbers.has(String(km / 1000))) ||
+      (km % 100 === 0 && typedNumbers.has(String(km / 1000)));
+    if (!Number.isInteger(km) || km < 0 || km > 2000000) rejected.push("mileage_km (tidak sah)");
+    else if (!typed && km !== jobMileage) rejected.push("mileage_km (tiada dalam mesej juruteknik atau job card)");
+    else patch.mileage_km = km;
   }
+
   if (input.dtcs !== undefined) {
-    if (!Array.isArray(input.dtcs)) return { content: "dtcs mesti senarai.", isError: true };
-    patch.dtcs = input.dtcs.map((d) => str(d, 20)).filter(Boolean).slice(0, 30);
+    if (!Array.isArray(input.dtcs)) rejected.push("dtcs (mesti senarai)");
+    else {
+      const typedCodes = new Set(extractDtcs(ctx.technicianText));
+      const codes = input.dtcs.map((d) => str(d, 20).toUpperCase().replace(/\s/g, "")).filter(Boolean);
+      const bad = codes.filter((c) => !/^[PBCU][0-9][0-9A-F]{3}$/.test(c) || !typedCodes.has(c));
+      if (bad.length) rejected.push(`dtcs (${bad.join(", ")} tiada dalam mesej juruteknik atau bukan kod DTC)`);
+      else patch.dtcs = codes.slice(0, 30);
+    }
   }
+
   // Teks bebas yang model tulis tidak boleh membawa nombor spec tanpa sumber (ia dipaparkan semula
   // sebagai data kes dan dikongsi melalui carian kes lama).
-  const corpus = ctx.corpus.join("\n");
   for (const field of ["symptoms", "conditions"] as const) {
     if (input[field] === undefined) continue;
     const text = str(input[field]);
     const flagged = findUnsourcedSpecs(text, corpus);
-    if (flagged.length) {
-      return {
-        content: `${field} TIDAK disimpan: nombor tanpa rujukan atau bukan dari juruteknik (${flagged.join(", ")}).`,
-        isError: true,
-      };
-    }
-    patch[field] = text || null;
+    if (flagged.length) rejected.push(`${field} (nombor tanpa sumber: ${flagged.join(", ")})`);
+    else patch[field] = text || null;
   }
-  if (!Object.keys(patch).length) return { content: "Tiada medan untuk dikemas kini.", isError: true };
-  const { error } = await ctx.db.from("diag_cases").update(patch).eq("id", ctx.caseRow.id);
-  if (error) return { content: `Gagal simpan: ${error.message}`, isError: true };
-  await reloadCase(ctx);
-  ctx.meter.saved.push(`maklumat kes (${Object.keys(patch).join(", ")})`);
-  return { content: `Disimpan: ${Object.keys(patch).join(", ")}.` };
+
+  const savedFields = Object.keys(patch);
+  if (savedFields.length) {
+    const { error } = await ctx.db.from("diag_cases").update(patch).eq("id", ctx.caseRow.id);
+    if (error) return { content: `Gagal simpan: ${error.message}`, isError: true };
+    await reloadCase(ctx);
+    ctx.meter.saved.push(`maklumat kes (${savedFields.join(", ")})`);
+  }
+  const parts = [
+    savedFields.length ? `Disimpan: ${savedFields.join(", ")}.` : "Tiada medan disimpan.",
+    rejected.length ? `TIDAK disimpan: ${rejected.join("; ")}.` : "",
+  ].filter(Boolean);
+  return { content: parts.join(" "), isError: !savedFields.length };
 }
 
 async function toolSearchReference(ctx: Ctx, input: Record<string, unknown>): Promise<ToolOutcome> {
@@ -486,6 +507,11 @@ async function toolRecordResults(ctx: Ctx, input: Record<string, unknown>): Prom
     // Keputusan mesti dari juruteknik: setiap nombor dalam nilai mesti ada dalam teks yang dia taip.
     if ([...numbersIn(value)].some((n) => !typed.has(n))) {
       notes.push(`Keputusan "${value}" DITOLAK: nilai itu tiada dalam mesej juruteknik.`);
+      continue;
+    }
+    // Nilai berunit dalam `value` itu sendiri mesti ditaip juruteknik dengan unit yang sama.
+    if (findUnsourcedSpecs(value, ctx.technicianText).length) {
+      notes.push(`Keputusan "${value}" DITOLAK: nilai+unit itu tiada dalam mesej juruteknik.`);
       continue;
     }
     // Unit hanya disimpan jika juruteknik taip nilai itu bersama unit yang sama.

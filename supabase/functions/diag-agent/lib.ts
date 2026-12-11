@@ -157,7 +157,7 @@ export function chunkText(text: string, max = 3800): string[] {
 // "1.5 TGDi" atau "P0300"); nombor pin hanya disahkan oleh nombor pin dalam sumber.
 // corpus MESTI hanya mengandungi: nilai baris rujukan disahkan + teks yang juruteknik taip sendiri.
 // Had: warna wayar dan part number tidak dapat dikesan di sini (dikawal oleh arahan sistem).
-const UNIT = String.raw`(?:volts?|kilohms?|k?ohms?|mbar|mmHg|cmHg|inHg|kgf?\s?\/\s?cm\s?(?:2|²)|kgf?\s?[·.-]?\s?cm|kgf?\s?[·.-]?\s?m|lbf?\s?[·.-]?\s?ft|ft\s?[·.-]?\s?lbf?|N\s?[·.-]?\s?m|Nm|kPa|MPa|bar|psi|kHz|Hz|µs|us|ms|µA|uA|mA|mV|kV|kW|W|V|A|kΩ|MΩ|Ω|rpm|g\/s|CCA|lit(?:er|re)s?|(?:°|deg)\s?[CF]|°|mm|%)`;
+const UNIT = String.raw`(?:volts?|amperes?|amps?|darjah|celsius|kilohms?|kilo\s?ohms?|k\s?ohms?|ohms?|mbar|mmHg|cmHg|inHg|kgf?\s?\/\s?cm\s?(?:2|²)|kgf?\s?[·.-]?\s?cm|kgf?\s?[·.-]?\s?m|lbf?\s?[·.-]?\s?ft|ft\s?[·.-]?\s?lbf?|N\s?[·.-]?\s?m|Nm|kPa|MPa|bar|psi|kHz|Hz|µs|us|ms|µA|uA|mA|mV|kV|kW|W|V|A|kΩ|MΩ|Ω|rpm|g\/s|CCA|lit(?:er|re)s?|ml|kg|(?:°|deg)\s?[CF]|°|mm|%)`;
 const NUM = String.raw`(\d{1,3}(?:,\d{3})+(?![\d,])|\d+(?:[.,]\d+)?)`;
 const RANGE_SEP = String.raw`(?:-|–|~|to|hingga|sampai|dan|and)`;
 const SPEC_RE = new RegExp(
@@ -176,7 +176,9 @@ function canonUnit(unit: string): string {
   let u = unit.toLowerCase().replace(/[\s·.-]/g, "");
   if (u === "volt" || u === "volts") return "v";
   if (u === "ohm" || u === "ohms") return "ω";
-  if (u === "kohm" || u === "kohms" || u === "kilohm" || u === "kilohms") return "kω";
+  if (["kohm", "kohms", "kilohm", "kilohms", "kiloohm", "kiloohms"].includes(u)) return "kω";
+  if (u === "amp" || u === "amps" || u === "ampere" || u === "amperes") return "a";
+  if (u === "darjah" || u === "celsius") return "°c";
   if (u.startsWith("deg")) u = "°" + u.slice(3);
   if (u === "us") return "µs";
   if (u === "ua") return "µa";

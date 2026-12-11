@@ -135,3 +135,10 @@ Deno.test("guard covers torque, pressure and current units", () => {
   assertEquals(findUnsourcedSpecs("vakum 60 cmHg, bateri 600 CCA, minyak 4.2 liter, coolant 90 deg C", "").length, 4);
   assertEquals(findUnsourcedSpecs("injector 2.5 ms, 15 kilohm, 55 W", "").length, 3);
 });
+
+Deno.test("guard covers BM and spelled-out units", () => {
+  assertEquals(findUnsourcedSpecs("semak fius 15 amp, coolant 90 darjah", "").length, 2);
+  assertEquals(findUnsourcedSpecs("tayar 2.2 kg, minyak 500 ml, sensor 10 k ohm, 4 kilo ohm", "").length, 4);
+  assertEquals(findUnsourcedSpecs("90 celsius", "coolant 90 °C"), []);
+  assertEquals(findUnsourcedSpecs("fius 15 A", "fius 15 amp"), []);
+});
