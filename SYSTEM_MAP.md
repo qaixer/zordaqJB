@@ -5,6 +5,7 @@
 > Disemak terus dari Supabase & Vercel pada 6 Dis 2026. Bahagian sempadan payroll & peta frontend disemak semula dari kod repo workshop pada 6 Dis 2026.
 > 8 Dis 2026: tambah `car_models`, `vehicle_model_audit` dan `vehicles.car_model_id` (migration `20261208090000_car_models.sql`, sudah di live). `20261208100000_car_models_trim_variant.sql` buang nama model yang berulang dalam variant. `20261208120000_seed_perodua_models.sql` seed 29 model/generasi Perodua. `20261208110000_car_models_admin_delete.sql` benarkan admin padam model yang sedang digunakan (kereta jadi NULL, audit simpan id lama sebagai NULL).
 > 8 Dis 2026: tambah `job_cards.mileage_km` dan table `service_schedule_items` (jadual servis ikut mileage, data ProCare tanpa harga) — migration `20261208130000_service_schedule.sql`, sudah di live. Tab Edit jadual servis. `20261208140000_service_schedule_staff_edit.sql` (belum di live): staff boleh edit + `service_schedule_audit`.
+> 11 Dis 2026: modul Pembantu Diagnostik AI, 8 table `diag_*` + view `diag_reference_verified` + extension `pg_trgm` (migration `20261211130000_diag_tables.sql`, **belum di live**).
 
 ## 1. Gambaran keseluruhan
 
@@ -75,6 +76,20 @@ Storage bucket: `job-photos` (private)
 Function: `move_appointment_to_job_card`, `touch_appointment_updated_at`, `touch_google_calendar_connection_updated_at`
 Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — **tiada kod dalam repo ini**, wujud di live sahaja), `notify-telegram-ready`, `google-calendar-appointments`
 `verify_jwt = false` untuk `google-calendar-appointments` & `telegram-appointment-webhook` (`supabase/config.toml`).
+
+**Diagnostik AI** (prefix `diag_`, modul baru; hanya baca `job_cards`, `vehicles`, `car_models`, `profiles`)
+| Table | Fungsi |
+|---|---|
+| `diag_cases` | Satu kes diagnostik: `job_card_id` (wajib, FK job_cards), plate_no (dinormalkan), car_model_id/car_desc, engine_variant, mileage_km, dtcs text[], symptoms, conditions, status `buka`/`menunggu_ujian`/`menunggu_semakan`/`selesai`/`batal`, channel `telegram`/`app`, message_count |
+| `diag_steps` | Langkah ujian yang agent cadang (test, purpose, expected, reference_id), status `dicadang`/`dibuat`/`dilangkau` |
+| `diag_test_results` | Keputusan ujian staff (value, unit, flag `normal`/`tak_normal`/`tak_pasti`) |
+| `diag_hypotheses` | Senarai punca, level `disahkan`/`mungkin`/`boleh_jadi`, evidence, step_ids |
+| `diag_confirmed_causes` | Punca sebenar satu kes (unique case_id), closed_by, verified_by (Paan), comeback |
+| `diag_reference_data` | Spec dari manual (category `pinout`/`voltan`/`rintangan`/`torque`/`dtc`/`tsb`/`prosedur`, source wajib). Aktif kepada agent hanya bila verified_by ada |
+| `diag_telegram_users` | telegram_user_id → profiles (unique) |
+| `diag_messages` | Log mesej + model, tokens_in/out, cost_usd |
+
+View: `diag_reference_verified` (security_invoker; verified_by not null & is_active). Function/trigger: `diag_cases_normalise_plate`. Extension: `pg_trgm` (schema `extensions`). RLS: admin penuh sahaja; edge function `diag-agent` (fasa 1) guna service role.
 
 ### 🟠 PAYROLL — milik repo `zordaq-payroll` (semua bermula `payroll_`)
 | Table | Fungsi |
