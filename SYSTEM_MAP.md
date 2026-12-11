@@ -89,7 +89,7 @@ Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `tel
 | `diag_telegram_users` | telegram_user_id → profiles (unique) |
 | `diag_messages` | Log mesej + model, tokens_in/out, cost_usd |
 
-View: `diag_reference_verified` (security_invoker; verified_by not null & is_active). Function/trigger: `diag_cases_normalise_plate`. Extension: `pg_trgm` (schema `extensions`). RLS: admin penuh sahaja; edge function `diag-agent` (fasa 1) guna service role.
+View: `diag_reference_verified` (security_invoker; verified_by not null & is_active). Function/trigger: `diag_cases_normalise_plate`, `diag_cases_normalise_dtcs` (huruf besar, buang pendua), `diag_messages_bump_case_count` (naikkan `diag_cases.message_count` setiap mesej role `user`). Extension: `pg_trgm` (schema `extensions`). RLS: admin penuh sahaja; edge function `diag-agent` (fasa 1) guna service role.
 
 ### 🟠 PAYROLL — milik repo `zordaq-payroll` (semua bermula `payroll_`)
 | Table | Fungsi |

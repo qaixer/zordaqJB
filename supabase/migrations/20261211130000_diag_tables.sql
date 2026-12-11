@@ -1,6 +1,6 @@
 -- Modul Pembantu Diagnostik AI, Fasa 0 (Prompt A dalam plan 11 Dis 2026).
 --
--- Tambah 8 table baru berprefix diag_, satu view, satu trigger function dan extension pg_trgm.
+-- Tambah 8 table baru berprefix diag_, satu view, tiga trigger function dan extension pg_trgm.
 -- TIADA perubahan pada table, function, trigger, policy atau edge function sedia ada.
 -- job_cards, vehicles, car_models dan profiles hanya dirujuk melalui foreign key.
 --
@@ -91,7 +91,8 @@ as $$
 begin
   new.plate_no = public.normalize_plate_no(new.plate_no);
   if new.plate_no = '' then
-    select jc.plate_no into new.plate_no from public.job_cards jc where jc.id = new.job_card_id;
+    select public.normalize_plate_no(jc.plate_no) into new.plate_no
+    from public.job_cards jc where jc.id = new.job_card_id;
   end if;
   if coalesce(new.plate_no, '') = '' then
     raise exception 'Nombor pendaftaran diperlukan.';
@@ -105,6 +106,32 @@ revoke all on function public.diag_cases_normalise_plate() from public, anon, au
 create trigger diag_cases_normalise_plate
 before insert or update of plate_no, job_card_id on public.diag_cases
 for each row execute procedure public.diag_cases_normalise_plate();
+
+-- Normalkan kod DTC: huruf besar, buang ruang, buang kosong dan pendua (susunan asal kekal).
+create or replace function public.diag_cases_normalise_dtcs()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  new.dtcs = coalesce((
+    select array_agg(code order by first_pos)
+    from (
+      select upper(regexp_replace(d, '\s', '', 'g')) as code, min(pos) as first_pos
+      from unnest(coalesce(new.dtcs, '{}'::text[])) with ordinality as t(d, pos)
+      where length(regexp_replace(coalesce(d, ''), '\s', '', 'g')) > 0
+      group by 1
+    ) x
+  ), '{}');
+  return new;
+end;
+$$;
+
+revoke all on function public.diag_cases_normalise_dtcs() from public, anon, authenticated;
+
+create trigger diag_cases_normalise_dtcs
+before insert or update of dtcs on public.diag_cases
+for each row execute procedure public.diag_cases_normalise_dtcs();
 
 -- 3) Langkah ujian yang agent cadang -----------------------------------------------
 create table public.diag_steps (
@@ -203,6 +230,30 @@ create table public.diag_messages (
 
 create index diag_messages_case_idx on public.diag_messages (case_id, created_at);
 create index diag_messages_created_idx on public.diag_messages (created_at);
+
+-- message_count dikira automatik: setiap mesej role 'user' yang dikaitkan dengan kes
+-- naikkan kiraan 1. diag-agent semak kiraan ini untuk had ~20 mesej setiap kes.
+create or replace function public.diag_messages_bump_case_count()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.case_id is not null and new.role = 'user' then
+    update public.diag_cases
+    set message_count = message_count + 1
+    where id = new.case_id;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.diag_messages_bump_case_count() from public, anon, authenticated;
+
+create trigger diag_messages_bump_case_count
+after insert on public.diag_messages
+for each row execute procedure public.diag_messages_bump_case_count();
 
 -- 9) View data rujukan yang disahkan sahaja (agent baca view ini) -------------------
 create view public.diag_reference_verified
