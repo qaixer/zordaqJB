@@ -128,7 +128,7 @@ function ImportCard({ carModels, rows, loaded, onImported }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState(null)
 
-  // Re-check when the existing list changes (contoh lepas import) supaya pendua dikesan.
+  // Semak semula bila senarai sedia ada berubah (contoh lepas import) supaya pendua dikesan.
   useEffect(() => { if (text) setParsed(parseReferenceCsv(text, carModels, rows)) }, [text, carModels, rows])
 
   const ready = parsed?.rows?.filter((row) => !row.errors.length && !row.duplicate) || []
@@ -194,7 +194,7 @@ export default function DiagReferencePage({ user, users = [], carModels = [] }) 
   const modelsById = useMemo(() => new Map(carModels.map((item) => [item.id, item])), [carModels])
   const usersById = useMemo(() => new Map(users.map((item) => [item.id, item])), [users])
   const filtered = useMemo(() => filterReferences(rows, filters), [rows, filters])
-  // Filter dropdown: model tidak aktif yang masih ada data rujukan tetap boleh dipilih.
+  // Dropdown tapis: model tidak aktif yang masih ada data rujukan tetap boleh dipilih.
   const filterModels = useMemo(() => {
     const used = new Set(rows.map((row) => row.car_model_id).filter(Boolean))
     return carModels.map((item) => item.is_active === false && used.has(item.id) ? { ...item, is_active: true, _inactive: true } : item)
