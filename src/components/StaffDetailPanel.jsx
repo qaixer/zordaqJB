@@ -75,8 +75,10 @@ function LeaveCalendar({ person, leaves, holidayNames, month, setMonth }) {
           const holiday = holidayNames[day.date]
           const offDay = isNonWorkingDay(day.date)
           const style = leave ? TYPE_STYLE[leave.type] : null
-          const cellStyle = style ? (leave.status === 'Approved' ? style.approved : style.pending) : offDay ? 'border-transparent bg-white/[.02] text-slate-600' : 'border-white/5 bg-white/[.03] text-slate-300'
-          const tip = [formatDate(day.date), holiday, day.weekday === 0 ? 'Sunday (rest day)' : '', ...items.map((item) => `${item.type} · ${item.status}${item.reason ? ` · ${item.reason}` : ''}`)].filter(Boolean).join('\n')
+          // AL/MC skip Sundays and public holidays, so those days are shown faded inside the leave.
+          const notDeducted = Boolean(leave) && offDay && leave.type !== 'UPL'
+          const cellStyle = style ? `${leave.status === 'Approved' ? style.approved : style.pending}${notDeducted ? ' opacity-45' : ''}` : offDay ? 'border-transparent bg-white/[.02] text-slate-600' : 'border-white/5 bg-white/[.03] text-slate-300'
+          const tip = [formatDate(day.date), holiday, day.weekday === 0 ? 'Sunday (rest day)' : '', ...items.map((item) => `${item.type} · ${item.status}${item.reason ? ` · ${item.reason}` : ''}`), notDeducted ? 'Not deducted (Sunday / public holiday)' : ''].filter(Boolean).join('\n')
           return <div key={day.date} title={tip} className={`relative flex min-h-[3.25rem] flex-col rounded-xl border p-1 text-left sm:min-h-[4rem] sm:p-1.5 ${cellStyle} ${day.inMonth ? '' : 'opacity-35'} ${day.date === today ? 'ring-2 ring-electric' : ''}`}>
             <div className="flex items-start justify-between gap-1"><span className="text-xs font-bold">{Number(day.date.slice(8, 10))}</span>{holiday && <span className="mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-electric" />}</div>
             {leave && <div className="mt-auto truncate text-[10px] font-black uppercase sm:text-[11px]">{leave.type}{leave.status === 'Pending' ? <span className="hidden font-semibold normal-case sm:inline"> · pending</span> : null}</div>}
@@ -88,30 +90,31 @@ function LeaveCalendar({ person, leaves, holidayNames, month, setMonth }) {
     <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-xs text-slate-400">
       {Object.entries(TYPE_STYLE).map(([type, style]) => <span key={type} className="inline-flex items-center gap-1.5"><span className={`h-3 w-3 rounded border ${style.approved}`} />{type}</span>)}
       <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded border border-dashed border-slate-400" />Pending</span>
-      <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded bg-white/10" />Sunday / public holiday</span>
+      <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded bg-white/10" />Sunday / public holiday (faded inside AL/MC = not deducted)</span>
       <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-electric" />Public holiday</span>
     </div>
   </Card>
 }
 
-export default function StaffDetailPanel({ person, employment = {}, leaves, balances, holidays = [], onClose, onEdit }) {
+export default function StaffDetailPanel({ person, employment = {}, leaves, balances, holidays = [], editorOpen = false, onClose, onEdit }) {
   const currentYear = yearLocal()
   const [year, setYear] = useState(currentYear)
   const [month, setMonth] = useState(() => todayLocal().slice(0, 7))
   const isStaff = person.role === 'staff'
   const years = useMemo(() => staffLeaveYears(leaves, balances, person.id, currentYear), [leaves, balances, person.id, currentYear])
   const holidayNames = useMemo(() => Object.fromEntries(holidays.map((row) => [row.holiday_date, row.name || 'Public holiday'])), [holidays])
-  const approved = useMemo(() => approvedLeavesInYear(leaves, person.id, year), [leaves, person.id, year])
-  const totals = useMemo(() => approvedDaysByType(leaves, person.id, year), [leaves, person.id, year])
+  const approved = useMemo(() => approvedLeavesInYear(leaves, person.id, year), [leaves, person.id, year, holidays])
+  const totals = useMemo(() => approvedDaysByType(leaves, person.id, year), [leaves, person.id, year, holidays])
   const pending = useMemo(() => leaves.filter((item) => item.staff_id === person.id && item.status === 'Pending').length, [leaves, person.id])
   const mc = getBalance(leaves, person.id, 'MC', balances, year)
   const al = getBalance(leaves, person.id, 'AL', balances, year)
 
   useEffect(() => {
+    if (editorOpen) return undefined // Escape belongs to the Edit staff modal on top
     function onKey(event) { if (event.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, editorOpen])
 
   function changeYear(value) {
     const next = Number(value)
@@ -173,7 +176,7 @@ export default function StaffDetailPanel({ person, employment = {}, leaves, bala
                 <td className="py-3 pr-3"><Badge className={TYPE_STYLE[item.type]?.chip}>{item.type}</Badge></td>
                 <td className="whitespace-nowrap py-3 pr-3 text-white">{item.start_date === item.end_date ? formatDate(item.start_date) : `${formatDate(item.start_date)} – ${formatDate(item.end_date)}`}</td>
                 <td className="whitespace-nowrap py-3 pr-3 text-white">{item.daysInYear}{spans ? <span className="text-xs text-slate-500"> in {year}</span> : null}{item.type !== 'UPL' && calendarDays > item.daysInYear && !spans ? <div className="text-xs text-slate-500">{calendarDays - item.daysInYear} Sun/holiday not counted</div> : null}</td>
-                <td className="py-3 text-slate-300">{item.reason || '—'}{item.admin_remark ? <div className="text-xs text-slate-500">Admin: {item.admin_remark}</div> : null}</td>
+                <td className="py-3 text-slate-300">{item.reason || '—'}{item.remark ? <div className="text-xs text-slate-500">Admin: {item.remark}</div> : null}</td>
               </tr>
             })}</tbody>
           </table></div> : <p className="mt-4 text-sm text-slate-500">No approved leave in {year}.</p>}
