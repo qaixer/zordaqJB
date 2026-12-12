@@ -1,7 +1,7 @@
 // Helpers for the Staff detail panel: month calendar grid and per-staff leave lists.
 // Pure functions (no Supabase, no React) so they can be unit tested.
 
-import { daysInYear } from './leave.js'
+import { daysInYear, isNonWorkingDay } from './leave.js'
 
 const DAY_MS = 864e5
 export const CALENDAR_LEAVE_TYPES = ['MC', 'AL', 'UPL']
@@ -103,4 +103,58 @@ export function serviceLength(joined, left, today) {
   if (years) parts.push(`${years} yr${years === 1 ? '' : 's'}`)
   if (rest || !years) parts.push(`${rest} mth${rest === 1 ? '' : 's'}`)
   return parts.join(' ')
+}
+
+/**
+ * Summary for one staff member and one month ('YYYY-MM').
+ * - workingDays: Mon-Sat that are not public holidays, inside the employment period (date_joined .. date_left).
+ * - leave[type]: Approved days in the month. AL/MC count working days only, UPL counts calendar days (same as balances).
+ * - pending: Pending leave days in the month, counted the same way.
+ * - leaveOnWorkingDays: working days covered by Approved leave of any type.
+ * - expectedWork: workingDays - leaveOnWorkingDays (days the staff member should be at work).
+ * - present: working days with a clock-in. offDayWork: Sundays/public holidays with a clock-in.
+ * - absent: working days before `today` (today is not over yet) with no clock-in and no Approved leave.
+ * `clockInDates` is a Set of 'YYYY-MM-DD' (Malaysia time) with at least one clock-in.
+ */
+export function monthSummary({ leaves, staffId, month, clockInDates = new Set(), today, joined = null, left = null }) {
+  const first = `${month}-01`
+  const last = fromUtc(toUtc(`${shiftMonth(month, 1)}-01`) - DAY_MS)
+  const byDate = leaveDayMap(leaves, staffId, first, last)
+  const leave = Object.fromEntries(CALENDAR_LEAVE_TYPES.map((type) => [type, 0]))
+  const pending = Object.fromEntries(CALENDAR_LEAVE_TYPES.map((type) => [type, 0]))
+  let workingDays = 0
+  let leaveOnWorkingDays = 0
+  let present = 0
+  let offDayWork = 0
+  let absent = 0
+  for (let ms = toUtc(first); ms <= toUtc(last); ms += DAY_MS) {
+    const date = fromUtc(ms)
+    const employed = (!joined || date >= joined) && (!left || date <= left)
+    const offDay = isNonWorkingDay(date)
+    const items = byDate[date] || []
+    for (const item of items) {
+      if (item.type !== 'UPL' && offDay) continue
+      if (item.status === 'Approved') leave[item.type] = (leave[item.type] || 0) + 1
+      else pending[item.type] = (pending[item.type] || 0) + 1
+    }
+    const clockedIn = clockInDates.has(date)
+    if (offDay) { if (clockedIn) offDayWork++; continue }
+    if (!employed) continue
+    workingDays++
+    const onLeave = items.some((item) => item.status === 'Approved')
+    if (onLeave) leaveOnWorkingDays++
+    if (clockedIn) present++
+    else if (!onLeave && today && date < today) absent++
+  }
+  const totalLeave = Object.values(leave).reduce((sum, days) => sum + days, 0)
+  const totalPending = Object.values(pending).reduce((sum, days) => sum + days, 0)
+  return { workingDays, leave, totalLeave, pending, totalPending, leaveOnWorkingDays, expectedWork: workingDays - leaveOnWorkingDays, present, offDayWork, absent }
+}
+
+/** Set of 'YYYY-MM-DD' (Malaysia time) on which `staffId` has a clock-in record. */
+export function clockInDateSet(attendance, staffId) {
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit', day: '2-digit' })
+  const dates = new Set()
+  for (const item of attendance || []) if (item.staff_id === staffId && item.type === 'in' && item.timestamp) dates.add(fmt.format(new Date(item.timestamp)))
+  return dates
 }
