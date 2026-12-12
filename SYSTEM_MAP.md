@@ -129,7 +129,7 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 - Payroll hanya **membaca** table workshop; tidak menulis ke table workshop.
 - Workshop **tidak** ubah struktur table `payroll_*`. Pengecualian yang wujud sekarang:
   - Frontend (`src/App.jsx`, admin) upsert `payroll_employees` (`staff_id`, `date_joined`, `date_left`).
-  - Frontend & fungsi cuti baca `payroll_employees` dan `payroll_public_holidays` (`holiday_date`, `verified`).
+  - Frontend & fungsi cuti baca `payroll_employees` dan `payroll_public_holidays` (`holiday_date`, `verified`, `name` — nama cuti umum dipapar dalam kalendar cuti Staff detail).
   - Migration `20261201080000_public_holidays_staff_read.sql` (repo workshop) tambah policy SELECT authenticated pada `payroll_public_holidays`.
 - Maknanya kebergantungan **dua hala**: rename/padam kolum di atas dalam repo payroll akan rosakkan kiraan cuti workshop.
 
@@ -151,6 +151,8 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/components/JobCardsPage.jsx` | Job card |
 | `src/components/AppointmentsPage.jsx` | Appointment |
 | `src/lib/leave.js` | Logik baki cuti (AL/MC/UPL, cuti umum, Ahad) — ada test |
+| `src/components/StaffDetailPanel.jsx` | Panel "Staff detail" (klik nama di page Staff, admin): maklumat staf, baki AL/MC/UPL ikut tahun, senarai cuti Approved, kalendar bulanan (MC merah, AL hijau, UPL oren, Pending garis putus-putus, Ahad/cuti umum dilorek). Baca sahaja |
+| `src/lib/leaveCalendar.js` | Grid kalendar bulan (Isnin–Ahad), peta cuti ikut tarikh, senarai/jumlah cuti Approved setahun, tempoh berkhidmat — ada test |
 | `src/lib/jobCards.js` | Helper job card — ada test |
 | `src/lib/carModels.js` | Label model disahkan, kumpulan dropdown, amaran model customer berbeza — ada test |
 | `src/components/CarModelsPage.jsx` | Menu "Car Model" (admin sahaja): tambah, edit, nyahaktif, padam `car_models` |
