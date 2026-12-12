@@ -617,9 +617,78 @@ async function runTool(ctx: Ctx, name: string, input: unknown): Promise<ToolOutc
   }
 }
 
+// Rekod job card yang staff tulis dalam app (dibaca sahaja): mechanic notes, work items dan parts.
+const JOB_NOTES_MAX = 2000;
+// App simpan semula semua item serentak (created_at sama): susunan tidak semestinya ikut app.
+const JOB_LIST_MAX = 30;
+
+type JobCardRecords = {
+  notes: string | null;
+  items: { description: string; is_done: boolean }[];
+  parts: { name: string; qty: number | null }[];
+  failed: string[];
+  more: { items: boolean; parts: boolean };
+};
+
+export async function loadJobCardRecords(db: SupabaseClient, jobCardId: string): Promise<JobCardRecords> {
+  const [jobRes, itemRes, partRes] = await Promise.all([
+    db.from("job_cards").select("notes").eq("id", jobCardId).maybeSingle(),
+    db.from("job_items").select("id, description, is_done, created_at").eq("job_id", jobCardId)
+      .order("created_at").order("id").limit(JOB_LIST_MAX + 1),
+    db.from("job_parts").select("id, name, qty, created_at").eq("job_id", jobCardId)
+      .order("created_at").order("id").limit(JOB_LIST_MAX + 1),
+  ]);
+  const failed: string[] = [];
+  if (jobRes.error) failed.push("mechanic notes");
+  if (itemRes.error) failed.push("work items");
+  if (partRes.error) failed.push("parts");
+  // Staff tambah kemas kini di hujung notes: jika terlalu panjang, simpan bahagian HUJUNG (terkini).
+  const notes = String(jobRes.data?.notes ?? "").trim();
+  const items = itemRes.data ?? [];
+  const parts = partRes.data ?? [];
+  return {
+    notes: notes
+      ? (notes.length > JOB_NOTES_MAX ? "(awal dipotong) ..." + notes.slice(-JOB_NOTES_MAX) : notes)
+      : null,
+    items: items.slice(0, JOB_LIST_MAX).filter((i) => String(i.description ?? "").trim()).map((i) => ({
+      description: String(i.description).trim().slice(0, 150),
+      is_done: Boolean(i.is_done),
+    })),
+    parts: parts.slice(0, JOB_LIST_MAX).filter((p) => String(p.name ?? "").trim()).map((p) => ({
+      name: String(p.name).trim().slice(0, 100),
+      qty: p.qty ?? null,
+    })),
+    failed,
+    more: { items: items.length > JOB_LIST_MAX, parts: parts.length > JOB_LIST_MAX },
+  };
+}
+
+export function jobCardRecordsText(r: JobCardRecords): string[] {
+  const lines: string[] = [];
+  if (r.failed.length) lines.push(`Rekod job card GAGAL dibaca (${r.failed.join(", ")}); jangan anggap kosong.`);
+  if (!r.failed.includes("mechanic notes")) {
+    lines.push(`Mechanic notes (job card, ditulis staff): ${r.notes ? r.notes.replace(/\s*\n\s*/g, " / ") : "-"}`);
+  }
+  if (r.items.length) {
+    lines.push(
+      `Work items job card (susunan mungkin tidak ikut app): ${r.items.map((i) => `[${i.is_done ? "siap" : "belum"}] ${i.description}`).join("; ")}${
+        r.more.items ? " (ada lagi, tidak disenarai)" : ""
+      }`,
+    );
+  }
+  if (r.parts.length) {
+    lines.push(
+      `Parts job card (disenarai, belum tentu dipasang): ${r.parts.map((p) => `${p.name}${p.qty != null ? ` x${p.qty}` : ""}`).join("; ")}${
+        r.more.parts ? " (ada lagi, tidak disenarai)" : ""
+      }`,
+    );
+  }
+  return lines;
+}
+
 // Ringkasan keadaan kes untuk dihantar bersama mesej juruteknik.
 export async function buildCaseContext(db: SupabaseClient, caseRow: CaseRow, maxMessages: number) {
-  const [{ data: job }, { data: vehicle }, { data: model }, { data: steps }, { data: results }, { data: hyps }] =
+  const [{ data: job }, { data: vehicle }, { data: model }, { data: steps }, { data: results }, { data: hyps }, jobRecords] =
     await Promise.all([
       db.from("job_cards").select("status, customer_complaint, mileage_km, check_in_date").eq("id", caseRow.job_card_id)
         .maybeSingle(),
@@ -637,6 +706,7 @@ export async function buildCaseContext(db: SupabaseClient, caseRow: CaseRow, max
         "created_at",
         { ascending: false },
       ).limit(20),
+      loadJobCardRecords(db, caseRow.job_card_id),
     ]);
   const latestAt = hyps?.[0]?.created_at;
   const latestHyps = (hyps ?? []).filter((h) => h.created_at === latestAt);
@@ -659,6 +729,7 @@ export async function buildCaseContext(db: SupabaseClient, caseRow: CaseRow, max
     `Simptom: ${caseRow.symptoms ?? "belum ada"}`,
     `Bila berlaku: ${caseRow.conditions ?? "belum ada"}`,
     `Aduan job card: ${job?.customer_complaint ?? "-"} (status job card: ${job?.status ?? "-"})`,
+    ...jobCardRecordsText(jobRecords),
     `Status kes: ${caseRow.status} | Mesej juruteknik: ${caseRow.message_count}/${maxMessages}`,
   ];
   if (steps?.length) {
@@ -712,6 +783,8 @@ async function loadAllowedSources(ctx: Ctx, extraTechnicianText: string[]) {
   const technician = [...(userRows ?? []).map((r) => String(r.content ?? "")), ...extraTechnicianText];
   ctx.technicianText = technician.join("\n");
   ctx.corpus.push(ctx.technicianText);
+  // Mechanic notes / work items / parts SENGAJA tidak dimasukkan dalam corpus: teks bebas staff
+  // boleh mengandungi spec dari ingatan (Rule 3). Nombor dari situ akan ditanda untuk semakan manual.
   // Saiz enjin kes (contoh "1.5 L") bukan spec rekaan: benarkan model menyebutnya.
   let recordVariant: string | null = null;
   if (ctx.caseRow.car_model_id) {
