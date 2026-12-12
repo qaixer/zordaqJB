@@ -3,3 +3,6 @@ verify_jwt = false
 
 [functions.telegram-appointment-webhook]
 verify_jwt = false
+
+[functions.diag-agent]
+verify_jwt = false

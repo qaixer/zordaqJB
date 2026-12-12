@@ -7,6 +7,7 @@
 > 8 Dis 2026: tambah `job_cards.mileage_km` dan table `service_schedule_items` (jadual servis ikut mileage, data ProCare tanpa harga) — migration `20261208130000_service_schedule.sql`, sudah di live. Tab Edit jadual servis. `20261208140000_service_schedule_staff_edit.sql` (belum di live): staff boleh edit + `service_schedule_audit`.
 > 11 Dis 2026: halaman admin Diagnostic Reference + RPC `20261211150000_diag_reference_rpc.sql` (sudah di live 11 Dis, versi live `20261211143801`).
 > 11 Dis 2026: modul Pembantu Diagnostik AI, 8 table `diag_*` + view `diag_reference_verified` + extension `pg_trgm` (migration `20261211130000_diag_tables.sql`, sudah di live 11 Dis, versi live `20261211135636`).
+> 11 Dis 2026: Fasa 1 diagnostik: edge function `diag-agent` (bot Telegram "zordaq diag") + migration `20261211170000_diag_agent_phase1.sql` (3 table `diag_*` baru, guard punca, RPC service_role). **Belum di live / belum deploy.**
 
 ## 1. Gambaran keseluruhan
 
@@ -75,8 +76,8 @@ Storage bucket: `job-photos` (private)
 | `google_calendar_oauth_states` | State OAuth sementara |
 
 Function: `move_appointment_to_job_card`, `touch_appointment_updated_at`, `touch_google_calendar_connection_updated_at`
-Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — **tiada kod dalam repo ini**, wujud di live sahaja), `notify-telegram-ready`, `google-calendar-appointments`
-`verify_jwt = false` untuk `google-calendar-appointments` & `telegram-appointment-webhook` (`supabase/config.toml`).
+Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — **tiada kod dalam repo ini**, wujud di live sahaja), `notify-telegram-ready`, `google-calendar-appointments`, `diag-agent` (bot zordaq diag, Fasa 1 — belum deploy)
+`verify_jwt = false` untuk `google-calendar-appointments`, `telegram-appointment-webhook` & `diag-agent` (`supabase/config.toml`).
 
 **Diagnostik AI** (prefix `diag_`, modul baru; hanya baca `job_cards`, `vehicles`, `car_models`, `profiles`)
 | Table | Fungsi |
@@ -89,8 +90,15 @@ Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `tel
 | `diag_reference_data` | Spec dari manual (category `pinout`/`voltan`/`rintangan`/`torque`/`dtc`/`tsb`/`prosedur`, source wajib). Aktif kepada agent hanya bila verified_by ada |
 | `diag_telegram_users` | telegram_user_id → profiles (unique) |
 | `diag_messages` | Log mesej + model, tokens_in/out, cost_usd |
+| `diag_telegram_updates` | update_id Telegram yang sudah diproses (elak proses berulang) |
+| `diag_telegram_sessions` | Kes aktif setiap akaun Telegram (`active_case_id`) + kunci `busy_until` (satu mesej diproses pada satu masa) |
+| `diag_feedback` | Butang "cadangan salah": case_id, message_id (diag_messages), reported_by, note, status `baru`/`disemak` |
 
 View: `diag_reference_verified` (security_invoker; verified_by not null & is_active). Function/trigger: `diag_cases_sync_job_card` (plate sentiasa disalin dari job card, tolak job card `Collected`), `diag_cases_status_guard` (`closed_at` automatik, `selesai` wajib punca disahkan), `diag_reference_unverify_on_edit` (edit isi baris = belum disahkan semula), `diag_test_results_check_step` (langkah mesti dari kes sama), `diag_cases_normalise_dtcs` (huruf besar, buang pendua), `diag_messages_bump_case_count` (naikkan `diag_cases.message_count` setiap mesej role `user`). RPC (migration `20261211150000_diag_reference_rpc.sql`, sudah di live 11 Dis, versi live `20261211143801`): `diag_reference_save(id, expected, new)` & `diag_reference_verify(id, expected)` = compare-and-set atomik (update hanya jika isi masih sama dengan yang admin nampak, jika tidak ralat `DIAG_REFERENCE_CHANGED`), helper `diag_reference_content_matches`; security invoker + semak `is_admin()`; verify set `verified_by = auth.uid()`. Extension: `pg_trgm` (schema `extensions`). RLS: admin penuh sahaja; edge function `diag-agent` (fasa 1) guna service role.
+
+Fasa 1 (migration `20261211170000_diag_agent_phase1.sql`): trigger `diag_confirmed_causes_guard` (kes `selesai`: punca tak boleh diubah/dinyahsah/dipadam, hanya `comeback`; ubah isi punca = pengesahan dikosongkan), `diag_feedback_check_message`. RPC **service_role sahaja** (anon/authenticated tiada akses): `diag_search_reference(car_model_id, engine_variant, query, category, limit)` (view verified sahaja; padan car_model sama ATAU keluarga model sama — buang tahun di depan — dengan saiz enjin sama, contoh X70 AWD dapat data X70 2WD; kod DTC mesti tepat), `diag_search_past_cases(car_model_id, plate, dtcs, symptoms, exclude, limit)` (kes `selesai` dengan punca disahkan; plat ikut job card, DTC bertindih, FTS + trigram), `diag_case_close` (punca + `menunggu_semakan`), `diag_case_verify` & `diag_case_reopen` (admin sahaja, atomik), `diag_month_cost_usd()` (waktu Malaysia), `diag_session_claim`, helper `diag_model_family`, `diag_engine_cc`. `closed_at` = masa manusia tutup kes (termasuk `menunggu_semakan`); masa Paan sahkan = `diag_confirmed_causes.verified_at`.
+
+Edge function `diag-agent` (`supabase/functions/diag-agent/`, `verify_jwt = false`, sahkan header `X-Telegram-Bot-Api-Secret-Token`): bot "zordaq diag". Arahan `/kes PLAT`, `/tutup`, `/batal`, `/salah`, `/senarai`, admin `/sahkan`, `/bukasemula`, `/kos`. Claude Sonnet 5.5 + tools (`get_vehicle`, `update_case_info`, `search_reference`, `search_past_cases`, `save_steps`, `record_results`, `save_hypotheses`), Haiku 5.5 untuk ringkasan tutup kes. Secrets: `DIAG_TELEGRAM_BOT_TOKEN`, `DIAG_TELEGRAM_WEBHOOK_SECRET`, `DIAG_ANTHROPIC_API_KEY` (pilihan: `DIAG_MONTHLY_BUDGET_USD`=12, `DIAG_MAX_USER_MESSAGES`=20, `DIAG_MODEL`, `DIAG_SUMMARY_MODEL`).
 
 ### 🟠 PAYROLL — milik repo `zordaq-payroll` (semua bermula `payroll_`)
 | Table | Fungsi |
@@ -157,7 +165,7 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/lib/supabase.js` | Client Supabase (mod demo jika env kosong) |
 | `src/lib/googleCalendar.js` | Panggil edge function `google-calendar-appointments` |
 | `supabase/migrations/` | Sejarah schema (001–015, kemudian format timestamp) |
-| `supabase/functions/` | `invite-staff`, `admin-update-password`, `notify-telegram-ready`, `telegram-appointment-webhook`, `google-calendar-appointments` |
+| `supabase/functions/` | `invite-staff`, `admin-update-password`, `notify-telegram-ready`, `telegram-appointment-webhook`, `google-calendar-appointments`, `diag-agent` (test: `deno test supabase/functions/diag-agent/`) |
 | `public/` | PWA: `manifest.webmanifest`, `sw.js`, logo |
 
 Build `pnpm build` · Test `node --test src/lib/*.test.js` · Nota sejarah keputusan: `SOFTWARE.md` · Setup & secret: `README.md`.
