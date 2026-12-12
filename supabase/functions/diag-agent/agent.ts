@@ -617,9 +617,52 @@ async function runTool(ctx: Ctx, name: string, input: unknown): Promise<ToolOutc
   }
 }
 
+// Rekod job card yang staff tulis dalam app (dibaca sahaja): mechanic notes, work items dan parts.
+const JOB_NOTES_MAX = 2000;
+const JOB_LIST_MAX = 25;
+
+type JobCardRecords = {
+  notes: string | null;
+  items: { description: string; is_done: boolean }[];
+  parts: { name: string; qty: number | null }[];
+};
+
+export async function loadJobCardRecords(db: SupabaseClient, jobCardId: string): Promise<JobCardRecords> {
+  const [{ data: job }, { data: items }, { data: parts }] = await Promise.all([
+    db.from("job_cards").select("notes").eq("id", jobCardId).maybeSingle(),
+    db.from("job_items").select("description, is_done, created_at").eq("job_id", jobCardId).order("created_at")
+      .limit(JOB_LIST_MAX),
+    db.from("job_parts").select("name, qty, created_at").eq("job_id", jobCardId).order("created_at").limit(JOB_LIST_MAX),
+  ]);
+  const notes = String(job?.notes ?? "").trim();
+  return {
+    notes: notes ? notes.slice(0, JOB_NOTES_MAX) + (notes.length > JOB_NOTES_MAX ? " ...(dipotong)" : "") : null,
+    items: (items ?? []).filter((i) => String(i.description ?? "").trim()).map((i) => ({
+      description: String(i.description).trim().slice(0, 300),
+      is_done: Boolean(i.is_done),
+    })),
+    parts: (parts ?? []).filter((p) => String(p.name ?? "").trim()).map((p) => ({
+      name: String(p.name).trim().slice(0, 200),
+      qty: p.qty ?? null,
+    })),
+  };
+}
+
+export function jobCardRecordsText(r: JobCardRecords): string[] {
+  const lines: string[] = [];
+  lines.push(`Mechanic notes (job card, ditulis staff): ${r.notes ? r.notes.replace(/\s*\n\s*/g, " / ") : "-"}`);
+  if (r.items.length) {
+    lines.push(`Work items job card: ${r.items.map((i) => `[${i.is_done ? "siap" : "belum"}] ${i.description}`).join("; ")}`);
+  }
+  if (r.parts.length) {
+    lines.push(`Parts job card: ${r.parts.map((p) => `${p.name}${p.qty != null ? ` x${p.qty}` : ""}`).join("; ")}`);
+  }
+  return lines;
+}
+
 // Ringkasan keadaan kes untuk dihantar bersama mesej juruteknik.
 export async function buildCaseContext(db: SupabaseClient, caseRow: CaseRow, maxMessages: number) {
-  const [{ data: job }, { data: vehicle }, { data: model }, { data: steps }, { data: results }, { data: hyps }] =
+  const [{ data: job }, { data: vehicle }, { data: model }, { data: steps }, { data: results }, { data: hyps }, jobRecords] =
     await Promise.all([
       db.from("job_cards").select("status, customer_complaint, mileage_km, check_in_date").eq("id", caseRow.job_card_id)
         .maybeSingle(),
@@ -637,6 +680,7 @@ export async function buildCaseContext(db: SupabaseClient, caseRow: CaseRow, max
         "created_at",
         { ascending: false },
       ).limit(20),
+      loadJobCardRecords(db, caseRow.job_card_id),
     ]);
   const latestAt = hyps?.[0]?.created_at;
   const latestHyps = (hyps ?? []).filter((h) => h.created_at === latestAt);
@@ -659,6 +703,7 @@ export async function buildCaseContext(db: SupabaseClient, caseRow: CaseRow, max
     `Simptom: ${caseRow.symptoms ?? "belum ada"}`,
     `Bila berlaku: ${caseRow.conditions ?? "belum ada"}`,
     `Aduan job card: ${job?.customer_complaint ?? "-"} (status job card: ${job?.status ?? "-"})`,
+    ...jobCardRecordsText(jobRecords),
     `Status kes: ${caseRow.status} | Mesej juruteknik: ${caseRow.message_count}/${maxMessages}`,
   ];
   if (steps?.length) {
@@ -712,6 +757,9 @@ async function loadAllowedSources(ctx: Ctx, extraTechnicianText: string[]) {
   const technician = [...(userRows ?? []).map((r) => String(r.content ?? "")), ...extraTechnicianText];
   ctx.technicianText = technician.join("\n");
   ctx.corpus.push(ctx.technicianText);
+  // Mechanic notes / work items / parts ditulis staff dalam app: nombor di situ boleh disebut semula,
+  // tetapi bukan sumber untuk record_results, DTC atau varian (yang itu mesti ditaip dalam chat).
+  ctx.corpus.push(jobCardRecordsText(await loadJobCardRecords(ctx.db, ctx.caseRow.job_card_id)).join("\n"));
   // Saiz enjin kes (contoh "1.5 L") bukan spec rekaan: benarkan model menyebutnya.
   let recordVariant: string | null = null;
   if (ctx.caseRow.car_model_id) {

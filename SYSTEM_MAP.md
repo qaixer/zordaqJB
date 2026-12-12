@@ -7,7 +7,7 @@
 > 8 Dis 2026: tambah `job_cards.mileage_km` dan table `service_schedule_items` (jadual servis ikut mileage, data ProCare tanpa harga) — migration `20261208130000_service_schedule.sql`, sudah di live. Tab Edit jadual servis. `20261208140000_service_schedule_staff_edit.sql` (belum di live): staff boleh edit + `service_schedule_audit`.
 > 11 Dis 2026: halaman admin Diagnostic Reference + RPC `20261211150000_diag_reference_rpc.sql` (sudah di live 11 Dis, versi live `20261211143801`).
 > 11 Dis 2026: modul Pembantu Diagnostik AI, 8 table `diag_*` + view `diag_reference_verified` + extension `pg_trgm` (migration `20261211130000_diag_tables.sql`, sudah di live 11 Dis, versi live `20261211135636`).
-> 11 Dis 2026: Fasa 1 diagnostik: edge function `diag-agent` (bot Telegram "zordaq diag") + migration `20261211170000_diag_agent_phase1.sql` (3 table `diag_*` baru, guard punca, RPC service_role). **Belum di live / belum deploy.**
+> 11 Dis 2026: Fasa 1 diagnostik: edge function `diag-agent` (bot Telegram "zordaq diag") + migration `20261211170000_diag_agent_phase1.sql` (3 table `diag_*` baru, guard punca, RPC service_role). Migration di live 12 Dis (versi `20261212002739`), `diag-agent` deploy 12 Dis.
 
 ## 1. Gambaran keseluruhan
 
@@ -76,7 +76,7 @@ Storage bucket: `job-photos` (private)
 | `google_calendar_oauth_states` | State OAuth sementara |
 
 Function: `move_appointment_to_job_card`, `touch_appointment_updated_at`, `touch_google_calendar_connection_updated_at`
-Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — **tiada kod dalam repo ini**, wujud di live sahaja), `notify-telegram-ready`, `google-calendar-appointments`, `diag-agent` (bot zordaq diag, Fasa 1 — belum deploy)
+Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — **tiada kod dalam repo ini**, wujud di live sahaja), `notify-telegram-ready`, `google-calendar-appointments`, `diag-agent` (bot zordaq diag, Fasa 1)
 `verify_jwt = false` untuk `google-calendar-appointments`, `telegram-appointment-webhook` & `diag-agent` (`supabase/config.toml`).
 
 **Diagnostik AI** (prefix `diag_`, modul baru; hanya baca `job_cards`, `vehicles`, `car_models`, `profiles`)
@@ -98,7 +98,7 @@ View: `diag_reference_verified` (security_invoker; verified_by not null & is_act
 
 Fasa 1 (migration `20261211170000_diag_agent_phase1.sql`): trigger `diag_confirmed_causes_guard` (kes `selesai`: punca tak boleh diubah/dinyahsah/dipadam, hanya `comeback`; ubah isi punca = pengesahan dikosongkan), `diag_feedback_check_message`. RPC **service_role sahaja** (anon/authenticated tiada akses): `diag_search_reference(car_model_id, engine_variant, query, category, limit)` (view verified sahaja; padan car_model sama ATAU keluarga model sama — buang tahun di depan — dengan saiz enjin sama, contoh X70 AWD dapat data X70 2WD; kod DTC mesti tepat), `diag_search_past_cases(car_model_id, plate, dtcs, symptoms, exclude, limit)` (kes `selesai` dengan punca disahkan; plat ikut job card, DTC bertindih, FTS + trigram), `diag_case_close` (punca + `menunggu_semakan`), `diag_case_verify` & `diag_case_reopen` (admin sahaja, atomik), `diag_month_cost_usd()` (waktu Malaysia), `diag_session_claim`, helper `diag_model_family`, `diag_engine_cc`. `closed_at` = masa manusia tutup kes (termasuk `menunggu_semakan`); masa Paan sahkan = `diag_confirmed_causes.verified_at`.
 
-Edge function `diag-agent` (`supabase/functions/diag-agent/`, `verify_jwt = false`, sahkan header `X-Telegram-Bot-Api-Secret-Token`): bot "zordaq diag". Arahan `/kes PLAT`, `/tutup`, `/batal`, `/salah`, `/senarai`, admin `/sahkan`, `/bukasemula`, `/kos`. Claude Sonnet 5.5 + tools (`get_vehicle`, `update_case_info`, `search_reference`, `search_past_cases`, `save_steps`, `record_results`, `save_hypotheses`), Haiku 5.5 untuk ringkasan tutup kes. Secrets: `DIAG_TELEGRAM_BOT_TOKEN`, `DIAG_TELEGRAM_WEBHOOK_SECRET`, `DIAG_ANTHROPIC_API_KEY` (pilihan: `DIAG_MONTHLY_BUDGET_USD`=12, `DIAG_MAX_USER_MESSAGES`=20, `DIAG_MODEL`, `DIAG_SUMMARY_MODEL`).
+Edge function `diag-agent` (`supabase/functions/diag-agent/`, `verify_jwt = false`, sahkan header `X-Telegram-Bot-Api-Secret-Token`): bot "zordaq diag". Arahan `/kes PLAT`, `/tutup`, `/batal`, `/salah`, `/senarai`, admin `/sahkan`, `/bukasemula`, `/kos`. Claude Sonnet 5.5 + tools (`get_vehicle`, `update_case_info`, `search_reference`, `search_past_cases`, `save_steps`, `record_results`, `save_hypotheses`), Haiku 5.5 untuk ringkasan tutup kes. Konteks kes turut baca (read-only) `job_cards.notes` (Mechanic notes), `job_items` dan `job_parts`. Secrets: `DIAG_TELEGRAM_BOT_TOKEN`, `DIAG_TELEGRAM_WEBHOOK_SECRET`, `DIAG_ANTHROPIC_API_KEY` (pilihan: `DIAG_MONTHLY_BUDGET_USD`=12, `DIAG_MAX_USER_MESSAGES`=20, `DIAG_MODEL`, `DIAG_SUMMARY_MODEL`).
 
 ### 🟠 PAYROLL — milik repo `zordaq-payroll` (semua bermula `payroll_`)
 | Table | Fungsi |
