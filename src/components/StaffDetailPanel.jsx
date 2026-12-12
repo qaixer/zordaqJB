@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { CalendarDays, ChevronLeft, ChevronRight, Pencil, X } from 'lucide-react'
+import { CalendarDays, Check, ChevronLeft, ChevronRight, Pencil, X } from 'lucide-react'
+import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import { formatDate, todayLocal, yearLocal } from '../lib/date'
 import { dateDays, getBalance, isNonWorkingDay } from '../lib/leave'
-import { approvedDaysByType, approvedLeavesInYear, leaveDayMap, monthGrid, serviceLength, shiftMonth, staffLeaveYears } from '../lib/leaveCalendar'
+import { approvedDaysByType, approvedLeavesInYear, clockInDateSet, leaveDayMap, monthGrid, monthSummary, serviceLength, shiftMonth, staffLeaveYears } from '../lib/leaveCalendar'
 
 // Colours per leave type. Approved = filled, Pending = dashed outline.
 const TYPE_STYLE = {
@@ -49,13 +50,63 @@ function BalanceCard({ type, balance, uplDays }) {
   </Card>
 }
 
-function LeaveCalendar({ person, leaves, holidayNames, month, setMonth }) {
+function Stat({ label, value, hint, tone = 'text-white' }) {
+  return <div className="rounded-2xl bg-white/[.04] p-3"><div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{label}</div><div className={`mt-1 text-2xl font-black ${tone}`}>{value}</div>{hint && <div className="mt-0.5 text-xs text-slate-500">{hint}</div>}</div>
+}
+
+function MonthSummary({ summary, attendanceState, isPastOrCurrent }) {
+  const leaveParts = Object.entries(summary.leave).filter(([, days]) => days).map(([type, days]) => `${type} ${days}`)
+  const leaveHint = [leaveParts.length ? leaveParts.join(' · ') : 'None', summary.totalPending ? `${summary.totalPending} pending` : '', summary.uplOffDays ? `+${summary.uplOffDays} UPL on Sun/holiday` : ''].filter(Boolean).join(' · ')
+  const ready = attendanceState === 'ready'
+  const failed = attendanceState === 'error'
+  const presentHint = failed ? 'Could not load attendance' : ready ? [`of ${summary.expectedWork}`, summary.offDayWork ? `+${summary.offDayWork} on Sun/holiday` : '', summary.presentOnLeave ? `+${summary.presentOnLeave} on leave days` : ''].filter(Boolean).join(' · ') : 'Loading attendance'
+  return <div className="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-5">
+    <Stat label="Working days" value={summary.workingDays} hint="Mon–Sat, excl. public holidays" />
+    <Stat label="Leave (approved)" value={summary.totalLeave} hint={leaveHint} tone={summary.totalLeave ? 'text-ember' : 'text-white'} />
+    <Stat label="Work days (excl. leave)" value={summary.expectedWork} hint="Working days minus leave" />
+    <Stat label="Present (clock-in)" value={ready ? summary.present : failed ? '—' : '…'} hint={presentHint} tone="text-lime" />
+    <Stat label="No clock-in, no leave" value={failed || (ready && !isPastOrCurrent) ? '—' : ready ? summary.absent : '…'} hint={failed ? 'Could not load attendance' : 'Working days before today'} tone={ready && summary.absent ? 'text-red-200' : 'text-white'} />
+  </div>
+}
+
+// Clock-in dates for one staff member between `from` and `to` (the whole calendar grid).
+// Fetched per month because the app-wide attendance list may not reach old months.
+function useClockInDates(person, from, to, fallbackAttendance) {
+  const [state, setState] = useState({ key: '', status: 'loading', dates: new Set() })
+  const key = `${person.id}:${from}:${to}`
+  const fallback = isSupabaseConfigured ? null : fallbackAttendance // only demo mode reads the app-wide list
+  useEffect(() => {
+    if (!isSupabaseConfigured) { setState({ key, status: 'ready', dates: clockInDateSet(fallback, person.id) }); return undefined }
+    let cancelled = false
+    setState({ key, status: 'loading', dates: new Set() })
+    supabase.from('attendance').select('staff_id, type, timestamp').eq('staff_id', person.id).eq('type', 'in')
+      .gte('timestamp', `${from}T00:00:00+08:00`).lt('timestamp', `${shiftDay(to, 1)}T00:00:00+08:00`)
+      .then(({ data, error }) => {
+        if (cancelled) return
+        if (error) setState({ key, status: 'error', dates: new Set() })
+        else setState({ key, status: 'ready', dates: clockInDateSet(data, person.id) })
+      })
+    return () => { cancelled = true }
+  }, [key, person.id, from, to, fallback])
+  return state.key === key ? state : { key, status: 'loading', dates: new Set() }
+}
+
+function shiftDay(date, amount) {
+  const d = new Date(`${date}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + amount)
+  return d.toISOString().slice(0, 10)
+}
+
+function LeaveCalendar({ person, leaves, holidayNames, month, setMonth, employment, attendance }) {
   const today = todayLocal()
   const weeks = useMemo(() => monthGrid(month), [month])
   const from = weeks[0][0].date
   const to = weeks.at(-1)[6].date
   const byDate = useMemo(() => leaveDayMap(leaves, person.id, from, to), [leaves, person.id, from, to])
   const title = new Intl.DateTimeFormat('en-MY', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month}-01T00:00:00Z`))
+  const clockIns = useClockInDates(person, from, to, attendance)
+  const summary = useMemo(() => monthSummary({ leaves, staffId: person.id, month, clockInDates: clockIns.dates, today, joined: employment?.date_joined || null, left: employment?.date_left || null }),
+    [leaves, person.id, month, clockIns.dates, today, employment, holidayNames]) // holidayNames: re-count once public holidays load
   return <Card>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-2"><CalendarDays size={18} className="text-electric" /><h3 className="font-bold text-white">Leave calendar</h3></div>
@@ -66,6 +117,7 @@ function LeaveCalendar({ person, leaves, holidayNames, month, setMonth }) {
         <button type="button" onClick={() => setMonth(today.slice(0, 7))} className="ml-1 rounded-xl border border-white/10 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/5">Today</button>
       </div>
     </div>
+    <MonthSummary summary={summary} attendanceState={clockIns.status} isPastOrCurrent={`${month}-01` <= today} />
     <div className="mt-4 grid grid-cols-7 gap-1 text-center text-[11px] font-bold uppercase tracking-wide text-slate-500">{WEEKDAYS.map((day) => <div key={day}>{day}</div>)}</div>
     <div className="mt-1 grid gap-1">
       {weeks.map((week) => <div key={week[0].date} className="grid grid-cols-7 gap-1">
@@ -80,7 +132,7 @@ function LeaveCalendar({ person, leaves, holidayNames, month, setMonth }) {
           const cellStyle = style ? `${leave.status === 'Approved' ? style.approved : style.pending}${notDeducted ? ' opacity-45' : ''}` : offDay ? 'border-transparent bg-white/[.02] text-slate-600' : 'border-white/5 bg-white/[.03] text-slate-300'
           const tip = [formatDate(day.date), holiday, day.weekday === 0 ? 'Sunday (rest day)' : '', ...items.map((item) => `${item.type} · ${item.status}${item.reason ? ` · ${item.reason}` : ''}`), notDeducted ? 'Not deducted (Sunday / public holiday)' : ''].filter(Boolean).join('\n')
           return <div key={day.date} title={tip} className={`relative flex min-h-[3.25rem] flex-col rounded-xl border p-1 text-left sm:min-h-[4rem] sm:p-1.5 ${cellStyle} ${day.inMonth ? '' : 'opacity-35'} ${day.date === today ? 'ring-2 ring-electric' : ''}`}>
-            <div className="flex items-start justify-between gap-1"><span className="text-xs font-bold">{Number(day.date.slice(8, 10))}</span>{holiday && <span className="mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-electric" />}</div>
+            <div className="flex items-start justify-between gap-1"><span className="flex items-center gap-0.5 text-xs font-bold">{Number(day.date.slice(8, 10))}{clockIns.dates.has(day.date) && <Check size={12} className="text-lime" aria-label="Clocked in" />}</span>{holiday && <span className="mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-electric" />}</div>
             {leave && <div className="mt-auto truncate text-[10px] font-black uppercase sm:text-[11px]">{leave.type}{leave.status === 'Pending' ? <span className="hidden font-semibold normal-case sm:inline"> · pending</span> : null}</div>}
             {!leave && holiday && <div className="mt-auto hidden truncate text-[10px] text-electric/80 sm:block">{holiday}</div>}
           </div>
@@ -92,11 +144,12 @@ function LeaveCalendar({ person, leaves, holidayNames, month, setMonth }) {
       <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded border border-dashed border-slate-400" />Pending</span>
       <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded bg-white/10" />Sunday / public holiday (faded inside AL/MC = not deducted)</span>
       <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-electric" />Public holiday</span>
+      <span className="inline-flex items-center gap-1.5"><Check size={12} className="text-lime" />Clocked in</span>
     </div>
   </Card>
 }
 
-export default function StaffDetailPanel({ person, employment = {}, leaves, balances, holidays = [], editorOpen = false, onClose, onEdit }) {
+export default function StaffDetailPanel({ person, employment = {}, leaves, balances, holidays = [], attendance = [], editorOpen = false, onClose, onEdit }) {
   const currentYear = yearLocal()
   const [year, setYear] = useState(currentYear)
   const [month, setMonth] = useState(() => todayLocal().slice(0, 7))
@@ -163,7 +216,7 @@ export default function StaffDetailPanel({ person, employment = {}, leaves, bala
           <BalanceCard type="UPL" uplDays={totals.UPL} />
         </div>
 
-        <LeaveCalendar person={person} leaves={leaves} holidayNames={holidayNames} month={month} setMonth={setMonth} />
+        <LeaveCalendar person={person} leaves={leaves} holidayNames={holidayNames} month={month} setMonth={setMonth} employment={employment} attendance={attendance} />
 
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold text-white">Approved leave · {year}</h3><div className="text-xs text-slate-500">AL {totals.AL} · MC {totals.MC} · UPL {totals.UPL} day(s)</div></div>
