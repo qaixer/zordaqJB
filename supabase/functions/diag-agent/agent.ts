@@ -619,43 +619,69 @@ async function runTool(ctx: Ctx, name: string, input: unknown): Promise<ToolOutc
 
 // Rekod job card yang staff tulis dalam app (dibaca sahaja): mechanic notes, work items dan parts.
 const JOB_NOTES_MAX = 2000;
-const JOB_LIST_MAX = 25;
+// App simpan semula semua item serentak (created_at sama), jadi baca semua (had besar) ikut susunan stabil.
+const JOB_LIST_MAX = 60;
 
 type JobCardRecords = {
   notes: string | null;
   items: { description: string; is_done: boolean }[];
   parts: { name: string; qty: number | null }[];
+  failed: string[];
+  more: { items: boolean; parts: boolean };
 };
 
 export async function loadJobCardRecords(db: SupabaseClient, jobCardId: string): Promise<JobCardRecords> {
-  const [{ data: job }, { data: items }, { data: parts }] = await Promise.all([
+  const [jobRes, itemRes, partRes] = await Promise.all([
     db.from("job_cards").select("notes").eq("id", jobCardId).maybeSingle(),
-    db.from("job_items").select("description, is_done, created_at").eq("job_id", jobCardId).order("created_at")
-      .limit(JOB_LIST_MAX),
-    db.from("job_parts").select("name, qty, created_at").eq("job_id", jobCardId).order("created_at").limit(JOB_LIST_MAX),
+    db.from("job_items").select("id, description, is_done, created_at").eq("job_id", jobCardId)
+      .order("created_at").order("id").limit(JOB_LIST_MAX + 1),
+    db.from("job_parts").select("id, name, qty, created_at").eq("job_id", jobCardId)
+      .order("created_at").order("id").limit(JOB_LIST_MAX + 1),
   ]);
-  const notes = String(job?.notes ?? "").trim();
+  const failed: string[] = [];
+  if (jobRes.error) failed.push("mechanic notes");
+  if (itemRes.error) failed.push("work items");
+  if (partRes.error) failed.push("parts");
+  // Staff tambah kemas kini di hujung notes: jika terlalu panjang, simpan bahagian HUJUNG (terkini).
+  const notes = String(jobRes.data?.notes ?? "").trim();
+  const items = itemRes.data ?? [];
+  const parts = partRes.data ?? [];
   return {
-    notes: notes ? notes.slice(0, JOB_NOTES_MAX) + (notes.length > JOB_NOTES_MAX ? " ...(dipotong)" : "") : null,
-    items: (items ?? []).filter((i) => String(i.description ?? "").trim()).map((i) => ({
+    notes: notes
+      ? (notes.length > JOB_NOTES_MAX ? "(awal dipotong) ..." + notes.slice(-JOB_NOTES_MAX) : notes)
+      : null,
+    items: items.slice(0, JOB_LIST_MAX).filter((i) => String(i.description ?? "").trim()).map((i) => ({
       description: String(i.description).trim().slice(0, 300),
       is_done: Boolean(i.is_done),
     })),
-    parts: (parts ?? []).filter((p) => String(p.name ?? "").trim()).map((p) => ({
+    parts: parts.slice(0, JOB_LIST_MAX).filter((p) => String(p.name ?? "").trim()).map((p) => ({
       name: String(p.name).trim().slice(0, 200),
       qty: p.qty ?? null,
     })),
+    failed,
+    more: { items: items.length > JOB_LIST_MAX, parts: parts.length > JOB_LIST_MAX },
   };
 }
 
 export function jobCardRecordsText(r: JobCardRecords): string[] {
   const lines: string[] = [];
-  lines.push(`Mechanic notes (job card, ditulis staff): ${r.notes ? r.notes.replace(/\s*\n\s*/g, " / ") : "-"}`);
+  if (r.failed.length) lines.push(`Rekod job card GAGAL dibaca (${r.failed.join(", ")}); jangan anggap kosong.`);
+  if (!r.failed.includes("mechanic notes")) {
+    lines.push(`Mechanic notes (job card, ditulis staff): ${r.notes ? r.notes.replace(/\s*\n\s*/g, " / ") : "-"}`);
+  }
   if (r.items.length) {
-    lines.push(`Work items job card: ${r.items.map((i) => `[${i.is_done ? "siap" : "belum"}] ${i.description}`).join("; ")}`);
+    lines.push(
+      `Work items job card: ${r.items.map((i) => `[${i.is_done ? "siap" : "belum"}] ${i.description}`).join("; ")}${
+        r.more.items ? " (ada lagi, tidak disenarai)" : ""
+      }`,
+    );
   }
   if (r.parts.length) {
-    lines.push(`Parts job card: ${r.parts.map((p) => `${p.name}${p.qty != null ? ` x${p.qty}` : ""}`).join("; ")}`);
+    lines.push(
+      `Parts job card: ${r.parts.map((p) => `${p.name}${p.qty != null ? ` x${p.qty}` : ""}`).join("; ")}${
+        r.more.parts ? " (ada lagi, tidak disenarai)" : ""
+      }`,
+    );
   }
   return lines;
 }
@@ -757,9 +783,8 @@ async function loadAllowedSources(ctx: Ctx, extraTechnicianText: string[]) {
   const technician = [...(userRows ?? []).map((r) => String(r.content ?? "")), ...extraTechnicianText];
   ctx.technicianText = technician.join("\n");
   ctx.corpus.push(ctx.technicianText);
-  // Mechanic notes / work items / parts ditulis staff dalam app: nombor di situ boleh disebut semula,
-  // tetapi bukan sumber untuk record_results, DTC atau varian (yang itu mesti ditaip dalam chat).
-  ctx.corpus.push(jobCardRecordsText(await loadJobCardRecords(ctx.db, ctx.caseRow.job_card_id)).join("\n"));
+  // Mechanic notes / work items / parts SENGAJA tidak dimasukkan dalam corpus: teks bebas staff
+  // boleh mengandungi spec dari ingatan (Rule 3). Nombor dari situ akan ditanda untuk semakan manual.
   // Saiz enjin kes (contoh "1.5 L") bukan spec rekaan: benarkan model menyebutnya.
   let recordVariant: string | null = null;
   if (ctx.caseRow.car_model_id) {

@@ -79,7 +79,7 @@ Function: `move_appointment_to_job_card`, `touch_appointment_updated_at`, `touch
 Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — **tiada kod dalam repo ini**, wujud di live sahaja), `notify-telegram-ready`, `google-calendar-appointments`, `diag-agent` (bot zordaq diag, Fasa 1)
 `verify_jwt = false` untuk `google-calendar-appointments`, `telegram-appointment-webhook` & `diag-agent` (`supabase/config.toml`).
 
-**Diagnostik AI** (prefix `diag_`, modul baru; hanya baca `job_cards`, `vehicles`, `car_models`, `profiles`)
+**Diagnostik AI** (prefix `diag_`, modul baru; hanya baca `job_cards`, `vehicles`, `car_models`, `profiles`, `job_items`, `job_parts`)
 | Table | Fungsi |
 |---|---|
 | `diag_cases` | Satu kes diagnostik: `job_card_id` (wajib, FK job_cards), plate_no (salinan dari job card; carian sejarah join melalui job_card_id), car_model_id/car_desc, engine_variant, mileage_km, dtcs text[], symptoms, conditions, status `buka`/`menunggu_ujian`/`menunggu_semakan`/`selesai`/`batal`, channel `telegram`/`app`, message_count |
