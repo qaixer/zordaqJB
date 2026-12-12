@@ -56,34 +56,45 @@ function Stat({ label, value, hint, tone = 'text-white' }) {
 
 function MonthSummary({ summary, attendanceState, isPastOrCurrent }) {
   const leaveParts = Object.entries(summary.leave).filter(([, days]) => days).map(([type, days]) => `${type} ${days}`)
-  const attendanceReady = attendanceState === 'ready'
+  const leaveHint = [leaveParts.length ? leaveParts.join(' · ') : 'None', summary.totalPending ? `${summary.totalPending} pending` : '', summary.uplOffDays ? `+${summary.uplOffDays} UPL on Sun/holiday` : ''].filter(Boolean).join(' · ')
+  const ready = attendanceState === 'ready'
+  const failed = attendanceState === 'error'
+  const presentHint = failed ? 'Could not load attendance' : ready ? [`of ${summary.expectedWork}`, summary.offDayWork ? `+${summary.offDayWork} on Sun/holiday` : '', summary.presentOnLeave ? `+${summary.presentOnLeave} on leave days` : ''].filter(Boolean).join(' · ') : 'Loading attendance'
   return <div className="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-5">
     <Stat label="Working days" value={summary.workingDays} hint="Mon–Sat, excl. public holidays" />
-    <Stat label="Leave (approved)" value={summary.totalLeave} hint={`${leaveParts.length ? leaveParts.join(' · ') : 'None'}${summary.totalPending ? ` · ${summary.totalPending} pending` : ''}`} tone={summary.totalLeave ? 'text-ember' : 'text-white'} />
+    <Stat label="Leave (approved)" value={summary.totalLeave} hint={leaveHint} tone={summary.totalLeave ? 'text-ember' : 'text-white'} />
     <Stat label="Work days (excl. leave)" value={summary.expectedWork} hint="Working days minus leave" />
-    <Stat label="Present (clock-in)" value={attendanceReady ? summary.present : '…'} hint={attendanceState === 'error' ? 'Could not load attendance' : attendanceReady ? `of ${summary.expectedWork}${summary.offDayWork ? ` · +${summary.offDayWork} on Sun/holiday` : ''}` : 'Loading attendance'} tone="text-lime" />
-    <Stat label="No clock-in, no leave" value={attendanceReady && isPastOrCurrent ? summary.absent : attendanceReady ? '—' : '…'} hint="Working days before today" tone={attendanceReady && summary.absent ? 'text-red-200' : 'text-white'} />
+    <Stat label="Present (clock-in)" value={ready ? summary.present : failed ? '—' : '…'} hint={presentHint} tone="text-lime" />
+    <Stat label="No clock-in, no leave" value={failed || (ready && !isPastOrCurrent) ? '—' : ready ? summary.absent : '…'} hint={failed ? 'Could not load attendance' : 'Working days before today'} tone={ready && summary.absent ? 'text-red-200' : 'text-white'} />
   </div>
 }
 
-// Clock-in dates for one staff member in one month. Fetched per month (the app-wide attendance list may not reach old months).
-function useClockInDates(person, month, fallbackAttendance) {
+// Clock-in dates for one staff member between `from` and `to` (the whole calendar grid).
+// Fetched per month because the app-wide attendance list may not reach old months.
+function useClockInDates(person, from, to, fallbackAttendance) {
   const [state, setState] = useState({ key: '', status: 'loading', dates: new Set() })
-  const key = `${person.id}:${month}`
+  const key = `${person.id}:${from}:${to}`
+  const fallback = isSupabaseConfigured ? null : fallbackAttendance // only demo mode reads the app-wide list
   useEffect(() => {
-    if (!isSupabaseConfigured) { setState({ key, status: 'ready', dates: clockInDateSet(fallbackAttendance, person.id) }); return undefined }
+    if (!isSupabaseConfigured) { setState({ key, status: 'ready', dates: clockInDateSet(fallback, person.id) }); return undefined }
     let cancelled = false
     setState({ key, status: 'loading', dates: new Set() })
     supabase.from('attendance').select('staff_id, type, timestamp').eq('staff_id', person.id).eq('type', 'in')
-      .gte('timestamp', `${month}-01T00:00:00+08:00`).lt('timestamp', `${shiftMonth(month, 1)}-01T00:00:00+08:00`)
+      .gte('timestamp', `${from}T00:00:00+08:00`).lt('timestamp', `${shiftDay(to, 1)}T00:00:00+08:00`)
       .then(({ data, error }) => {
         if (cancelled) return
         if (error) setState({ key, status: 'error', dates: new Set() })
         else setState({ key, status: 'ready', dates: clockInDateSet(data, person.id) })
       })
     return () => { cancelled = true }
-  }, [key, person.id, month, fallbackAttendance])
+  }, [key, person.id, from, to, fallback])
   return state.key === key ? state : { key, status: 'loading', dates: new Set() }
+}
+
+function shiftDay(date, amount) {
+  const d = new Date(`${date}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + amount)
+  return d.toISOString().slice(0, 10)
 }
 
 function LeaveCalendar({ person, leaves, holidayNames, month, setMonth, employment, attendance }) {
@@ -93,7 +104,7 @@ function LeaveCalendar({ person, leaves, holidayNames, month, setMonth, employme
   const to = weeks.at(-1)[6].date
   const byDate = useMemo(() => leaveDayMap(leaves, person.id, from, to), [leaves, person.id, from, to])
   const title = new Intl.DateTimeFormat('en-MY', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${month}-01T00:00:00Z`))
-  const clockIns = useClockInDates(person, month, attendance)
+  const clockIns = useClockInDates(person, from, to, attendance)
   const summary = useMemo(() => monthSummary({ leaves, staffId: person.id, month, clockInDates: clockIns.dates, today, joined: employment?.date_joined || null, left: employment?.date_left || null }),
     [leaves, person.id, month, clockIns.dates, today, employment, holidayNames]) // holidayNames: re-count once public holidays load
   return <Card>

@@ -68,33 +68,38 @@ test('serviceLength', () => {
   assert.equal(serviceLength('2027-01-01', null, '2026-12-12'), '')
 })
 
-test('monthSummary: working days, leave, attendance', () => {
+test('monthSummary: working days, leave, attendance reconcile', () => {
   setPublicHolidays(['2026-12-25'])
   // Dec 2026: 31 days, 4 Sundays (6, 13, 20, 27), 25 Dec holiday -> 26 working days
   const leaves = [
     leave('a', 'AL', '2026-12-05', '2026-12-07'), // Sat, Sun, Mon -> AL 2
     leave('m', 'MC', '2026-12-09', '2026-12-09'),
-    leave('u', 'UPL', '2026-12-26', '2026-12-27'), // Sat, Sun -> UPL 2 calendar days, 1 working day
+    leave('u', 'UPL', '2026-12-26', '2026-12-27'), // Sat (working) + Sun (off day)
     leave('p', 'AL', '2026-12-30', '2026-12-31', 'Pending'),
     leave('r', 'MC', '2026-12-10', '2026-12-10', 'Rejected'),
   ]
-  const clockIns = new Set(['2026-12-01', '2026-12-02', '2026-12-06', '2026-12-25'])
+  const clockIns = new Set(['2026-12-01', '2026-12-02', '2026-12-06', '2026-12-09', '2026-12-25'])
   const s = monthSummary({ leaves, staffId: S, month: '2026-12', clockInDates: clockIns, today: '2026-12-04' })
   assert.equal(s.workingDays, 26)
-  assert.deepEqual(s.leave, { MC: 1, AL: 2, UPL: 2 })
-  assert.equal(s.totalLeave, 5)
+  assert.deepEqual(s.leave, { MC: 1, AL: 2, UPL: 1 })
+  assert.equal(s.totalLeave, 4)
+  assert.equal(s.uplOffDays, 1)
   assert.deepEqual(s.pending, { MC: 0, AL: 2, UPL: 0 })
-  assert.equal(s.leaveOnWorkingDays, 4) // 5, 7, 9, 26
   assert.equal(s.expectedWork, 22)
+  assert.equal(s.workingDays - s.totalLeave, s.expectedWork)
   assert.equal(s.present, 2)
+  assert.equal(s.presentOnLeave, 1) // 9 Dec MC
   assert.equal(s.offDayWork, 2) // Sun 6 + holiday 25
   assert.equal(s.absent, 1) // 3 Dec (4 Dec is today, not counted yet)
 })
 
-test('monthSummary respects date joined and date left', () => {
-  const s = monthSummary({ leaves: [], staffId: S, month: '2026-12', today: '2026-12-01', joined: '2026-12-14', left: '2026-12-19' })
+test('monthSummary ignores days outside date joined / date left', () => {
+  const leaves = [leave('a', 'AL', '2026-12-21', '2026-12-22')]
+  const s = monthSummary({ leaves, staffId: S, month: '2026-12', clockInDates: new Set(['2026-12-13', '2026-12-20']), today: '2026-12-31', joined: '2026-12-14', left: '2026-12-19' })
   assert.equal(s.workingDays, 6) // Mon 14 - Sat 19
-  assert.equal(s.absent, 0)
+  assert.equal(s.totalLeave, 0)
+  assert.equal(s.offDayWork, 0)
+  assert.equal(s.absent, 6)
 })
 
 test('clockInDateSet uses Malaysia date and clock-ins only', () => {

@@ -106,14 +106,16 @@ export function serviceLength(joined, left, today) {
 }
 
 /**
- * Summary for one staff member and one month ('YYYY-MM').
- * - workingDays: Mon-Sat that are not public holidays, inside the employment period (date_joined .. date_left).
- * - leave[type]: Approved days in the month. AL/MC count working days only, UPL counts calendar days (same as balances).
- * - pending: Pending leave days in the month, counted the same way.
- * - leaveOnWorkingDays: working days covered by Approved leave of any type.
- * - expectedWork: workingDays - leaveOnWorkingDays (days the staff member should be at work).
- * - present: working days with a clock-in. offDayWork: Sundays/public holidays with a clock-in.
- * - absent: working days before `today` (today is not over yet) with no clock-in and no Approved leave.
+ * Summary for one staff member and one month ('YYYY-MM'). Days outside the employment period
+ * (date_joined .. date_left) are ignored. The numbers reconcile: workingDays - totalLeave = expectedWork.
+ * - workingDays: Mon-Sat that are not public holidays.
+ * - leave[type] / totalLeave: working days covered by Approved leave (one per day).
+ * - uplOffDays: Approved UPL on Sundays/public holidays (UPL counts calendar days for pay, so shown apart).
+ * - pending[type] / totalPending: working days covered only by Pending leave.
+ * - expectedWork: working days not on leave.
+ * - present: expected work days with a clock-in. presentOnLeave: leave days with a clock-in.
+ * - offDayWork: Sundays/public holidays with a clock-in.
+ * - absent: expected work days before `today` (today is not over yet) with no clock-in.
  * `clockInDates` is a Set of 'YYYY-MM-DD' (Malaysia time) with at least one clock-in.
  */
 export function monthSummary({ leaves, staffId, month, clockInDates = new Set(), today, joined = null, left = null }) {
@@ -123,32 +125,35 @@ export function monthSummary({ leaves, staffId, month, clockInDates = new Set(),
   const leave = Object.fromEntries(CALENDAR_LEAVE_TYPES.map((type) => [type, 0]))
   const pending = Object.fromEntries(CALENDAR_LEAVE_TYPES.map((type) => [type, 0]))
   let workingDays = 0
-  let leaveOnWorkingDays = 0
+  let uplOffDays = 0
   let present = 0
+  let presentOnLeave = 0
   let offDayWork = 0
   let absent = 0
   for (let ms = toUtc(first); ms <= toUtc(last); ms += DAY_MS) {
     const date = fromUtc(ms)
-    const employed = (!joined || date >= joined) && (!left || date <= left)
-    const offDay = isNonWorkingDay(date)
+    if ((joined && date < joined) || (left && date > left)) continue
     const items = byDate[date] || []
-    for (const item of items) {
-      if (item.type !== 'UPL' && offDay) continue
-      if (item.status === 'Approved') leave[item.type] = (leave[item.type] || 0) + 1
-      else pending[item.type] = (pending[item.type] || 0) + 1
-    }
+    const approved = items.find((item) => item.status === 'Approved')
     const clockedIn = clockInDates.has(date)
-    if (offDay) { if (clockedIn) offDayWork++; continue }
-    if (!employed) continue
+    if (isNonWorkingDay(date)) {
+      if (approved?.type === 'UPL') uplOffDays++
+      if (clockedIn) offDayWork++
+      continue
+    }
     workingDays++
-    const onLeave = items.some((item) => item.status === 'Approved')
-    if (onLeave) leaveOnWorkingDays++
+    if (approved) {
+      leave[approved.type] = (leave[approved.type] || 0) + 1
+      if (clockedIn) presentOnLeave++
+      continue
+    }
+    if (items[0]) pending[items[0].type] = (pending[items[0].type] || 0) + 1
     if (clockedIn) present++
-    else if (!onLeave && today && date < today) absent++
+    else if (today && date < today) absent++
   }
   const totalLeave = Object.values(leave).reduce((sum, days) => sum + days, 0)
   const totalPending = Object.values(pending).reduce((sum, days) => sum + days, 0)
-  return { workingDays, leave, totalLeave, pending, totalPending, leaveOnWorkingDays, expectedWork: workingDays - leaveOnWorkingDays, present, offDayWork, absent }
+  return { workingDays, leave, totalLeave, uplOffDays, pending, totalPending, expectedWork: workingDays - totalLeave, present, presentOnLeave, offDayWork, absent }
 }
 
 /** Set of 'YYYY-MM-DD' (Malaysia time) on which `staffId` has a clock-in record. */
