@@ -619,8 +619,8 @@ async function runTool(ctx: Ctx, name: string, input: unknown): Promise<ToolOutc
 
 // Rekod job card yang staff tulis dalam app (dibaca sahaja): mechanic notes, work items dan parts.
 const JOB_NOTES_MAX = 2000;
-// App simpan semula semua item serentak (created_at sama), jadi baca semua (had besar) ikut susunan stabil.
-const JOB_LIST_MAX = 60;
+// App simpan semula semua item serentak (created_at sama): susunan tidak semestinya ikut app.
+const JOB_LIST_MAX = 30;
 
 type JobCardRecords = {
   notes: string | null;
@@ -651,11 +651,11 @@ export async function loadJobCardRecords(db: SupabaseClient, jobCardId: string):
       ? (notes.length > JOB_NOTES_MAX ? "(awal dipotong) ..." + notes.slice(-JOB_NOTES_MAX) : notes)
       : null,
     items: items.slice(0, JOB_LIST_MAX).filter((i) => String(i.description ?? "").trim()).map((i) => ({
-      description: String(i.description).trim().slice(0, 300),
+      description: String(i.description).trim().slice(0, 150),
       is_done: Boolean(i.is_done),
     })),
     parts: parts.slice(0, JOB_LIST_MAX).filter((p) => String(p.name ?? "").trim()).map((p) => ({
-      name: String(p.name).trim().slice(0, 200),
+      name: String(p.name).trim().slice(0, 100),
       qty: p.qty ?? null,
     })),
     failed,
@@ -671,14 +671,14 @@ export function jobCardRecordsText(r: JobCardRecords): string[] {
   }
   if (r.items.length) {
     lines.push(
-      `Work items job card: ${r.items.map((i) => `[${i.is_done ? "siap" : "belum"}] ${i.description}`).join("; ")}${
+      `Work items job card (susunan mungkin tidak ikut app): ${r.items.map((i) => `[${i.is_done ? "siap" : "belum"}] ${i.description}`).join("; ")}${
         r.more.items ? " (ada lagi, tidak disenarai)" : ""
       }`,
     );
   }
   if (r.parts.length) {
     lines.push(
-      `Parts job card: ${r.parts.map((p) => `${p.name}${p.qty != null ? ` x${p.qty}` : ""}`).join("; ")}${
+      `Parts job card (disenarai, belum tentu dipasang): ${r.parts.map((p) => `${p.name}${p.qty != null ? ` x${p.qty}` : ""}`).join("; ")}${
         r.more.parts ? " (ada lagi, tidak disenarai)" : ""
       }`,
     );
