@@ -13,7 +13,7 @@
 // Pilihan: MCP_PUBLIC_URL jika function dihidangkan melalui domain lain.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { bearerToken, negotiateProtocolVersion, rpcError, rpcResult, toolResult, ToolInputError } from "./lib.js";
-import { type Profile, TOOL_BY_NAME, toolList } from "./tools.ts";
+import { type Profile, TOOL_BY_NAME, type ToolContext, toolList } from "./tools.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
@@ -57,7 +57,7 @@ function protectedResourceMetadata() {
   });
 }
 
-async function authenticate(req: Request) {
+async function authenticate(req: Request): Promise<{ error?: Response; ctx?: ToolContext }> {
   const token = bearerToken(req.headers.get("Authorization"));
   if (!token) return { error: unauthorized("Sign in with your Zordaq workshop account.") };
   const db = createClient(SUPABASE_URL, ANON_KEY, {
@@ -75,7 +75,7 @@ async function authenticate(req: Request) {
 
 type RpcMessage = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
 
-async function handleMessage(msg: RpcMessage, ctx: Awaited<ReturnType<typeof authenticate>>["ctx"]) {
+async function handleMessage(msg: RpcMessage, ctx: ToolContext | undefined) {
   const isNotification = msg.id === undefined || msg.id === null;
   if (msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return isNotification ? null : rpcError(msg.id, -32600, "Invalid request");
   if (msg.method.startsWith("notifications/")) return null;

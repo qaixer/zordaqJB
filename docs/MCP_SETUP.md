@@ -23,15 +23,17 @@ Edge function `workshop-mcp` ialah MCP server (Streamable HTTP, stateless). Staf
 
 ## Langkah Paan (dari PC / Dashboard)
 
-1. **Migration**: `supabase db push` (fail `20261216150000_attendance_source_ai.sql`).
+1. **Migration**: JANGAN `supabase db push`. Sejarah migration live tak sama dengan fail repo (migration 8 Dis tiada dalam sejarah, versi diag berbeza), jadi push akan cuba jalankan semula migration lama. Jalankan **satu fail sahaja**, `supabase/migrations/20261216150000_attendance_source_ai.sql`, melalui SQL Editor (atau cara sama macam migration terbaru).
 2. **Deploy function**: `supabase functions deploy workshop-mcp`. `verify_jwt = false` dah ada dalam `config.toml`, dan tiada secret baru diperlukan.
 3. **Deploy frontend** (Vercel) untuk halaman `/oauth/consent`.
 4. **Supabase Dashboard → Authentication → OAuth Server**:
    - Enable OAuth 2.1 server.
    - **Authorization Path** = `/oauth/consent`.
    - **Allow dynamic client registration** = ON. Claude & ChatGPT daftar sendiri.
-5. **Authentication → URL Configuration**: pastikan **Site URL** = `https://workshop.zordaqjb.my`. Path consent disambung pada Site URL. Auth dikongsi dengan payroll, jadi semak dulu sebelum ubah apa-apa.
-6. (Disyorkan) **Authentication → JWT Keys**: guna kunci asimetrik (RS256/ES256), kerana diperlukan jika client minta scope `openid`.
+5. **Authentication → URL Configuration**: semak **Site URL**, sebab path consent disambung pada Site URL. Jika Site URL = `workshop.zordaqjb.my`, `zordaqjb.my` atau `www.zordaqjb.my` (semua projek Vercel workshop yang sama), **jangan ubah apa-apa**. Jika ia menghala ke payroll, berhenti dan bincang dulu: tukar Site URL juga mengubah link email jemputan/reset password untuk app payroll (Auth dikongsi).
+6. **JWT signing key**: projek dah guna ES256 (disemak 16 Dis 2026, `/auth/v1/.well-known/jwks.json`), jadi scope `openid` OK. Tiada tindakan.
+
+**Kesan pada payroll bila OAuth server dihidupkan:** login payroll tak berubah (token biasa sama). Yang baru hanyalah client OAuth (Claude/ChatGPT) yang boleh dapat token staff selepas staff klik Allow. Token itu juga boleh baca data payroll yang RLS benarkan kepada staff/admin tersebut (contoh admin → `payroll_*`), tetapi tool MCP tidak menyentuh table `payroll_*` kecuali `payroll_public_holidays` (baca) untuk kira cuti.
 
 ## Sambung
 
@@ -39,6 +41,12 @@ Edge function `workshop-mcp` ialah MCP server (Streamable HTTP, stateless). Staf
 - **ChatGPT**: Settings → Apps & Connectors → Advanced → hidupkan *Developer mode* → *Create* → tampal URL, Authentication = OAuth → login → **Allow**.
 
 Setiap staff sambung sendiri. Untuk tarik balik akses, buang connector dalam Claude/ChatGPT. Admin boleh lihat/padam client OAuth di Dashboard → Authentication → OAuth Apps.
+
+## Ujian selepas sambung
+
+1. Tanya Claude: "whoami". Ia patut papar nama & peranan anda.
+2. Staff: minta "clock in" sekali. Jika keluar *"only available through the workshop MCP connector"*, bermakna claim `client_id` tiada di tempat yang dijangka dalam token, dan RPC `attendance_clock_via_ai` perlu dilaraskan. Semak rekod di Attendance: patut tertanda **Via AI · no GPS**.
+3. Cuba `search_job_cards` dan `list_appointments`.
 
 ## Keselamatan
 
