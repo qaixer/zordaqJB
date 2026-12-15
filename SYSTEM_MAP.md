@@ -76,8 +76,8 @@ Storage bucket: `job-photos` (private)
 | `google_calendar_oauth_states` | State OAuth sementara |
 
 Function: `move_appointment_to_job_card`, `touch_appointment_updated_at`, `touch_google_calendar_connection_updated_at`
-Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — **tiada kod dalam repo ini**, wujud di live sahaja), `notify-telegram-ready`, `google-calendar-appointments`, `diag-agent` (bot zordaq diag, Fasa 1)
-`verify_jwt = false` untuk `google-calendar-appointments`, `telegram-appointment-webhook` & `diag-agent` (`supabase/config.toml`).
+Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — kod ditarik dari live versi 10 pada 16 Dis 2026, indent dinormalkan termasuk ruang depan dalam SYSTEM_PROMPT, jadi deploy dari repo akan ganti versi 10 ke `supabase/functions/telegram-screenshot-agent/`; screenshot appointment → template `/appointment` guna Claude Haiku, hanya chat `SCAN_CHAT_ID`; secrets `SCAN_BOT_TOKEN`, `SCAN_WEBHOOK_SECRET`, `SCAN_CHAT_ID`, `ANTHROPIC_API_KEY`, pilihan `ANTHROPIC_MODEL`, `AUTO_SUBMIT`, `MAIN_WEBHOOK_URL`), `notify-telegram-ready`, `google-calendar-appointments`, `diag-agent` (bot zordaq diag, Fasa 1)
+`verify_jwt = false` untuk `google-calendar-appointments`, `telegram-appointment-webhook`, `telegram-screenshot-agent` & `diag-agent` (`supabase/config.toml`).
 
 **Diagnostik AI** (prefix `diag_`, modul baru; hanya baca `job_cards`, `vehicles`, `car_models`, `profiles`, `job_items`, `job_parts`)
 | Table | Fungsi |
@@ -167,7 +167,7 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/lib/supabase.js` | Client Supabase (mod demo jika env kosong) |
 | `src/lib/googleCalendar.js` | Panggil edge function `google-calendar-appointments` |
 | `supabase/migrations/` | Sejarah schema (001–015, kemudian format timestamp) |
-| `supabase/functions/` | `invite-staff`, `admin-update-password`, `notify-telegram-ready`, `telegram-appointment-webhook`, `google-calendar-appointments`, `diag-agent` (test: `deno test supabase/functions/diag-agent/`) |
+| `supabase/functions/` | `invite-staff`, `admin-update-password`, `notify-telegram-ready`, `telegram-appointment-webhook`, `telegram-screenshot-agent`, `google-calendar-appointments`, `diag-agent` (test: `deno test supabase/functions/diag-agent/`) |
 | `public/` | PWA: `manifest.webmanifest`, `sw.js`, logo |
 
 Build `pnpm build` · Test `node --test src/lib/*.test.js` · Nota sejarah keputusan: `SOFTWARE.md` · Setup & secret: `README.md`.

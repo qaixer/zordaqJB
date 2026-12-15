@@ -6,3 +6,6 @@ verify_jwt = false
 
 [functions.diag-agent]
 verify_jwt = false
+
+[functions.telegram-screenshot-agent]
+verify_jwt = false
