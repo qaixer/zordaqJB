@@ -151,7 +151,7 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/components/JobCardsPage.jsx` | Job card |
 | `src/components/AppointmentsPage.jsx` | Appointment |
 | `src/lib/leave.js` | Logik baki cuti (AL/MC/UPL, cuti umum, Ahad) — ada test |
-| `src/components/StaffDetailPanel.jsx` | Panel "Staff detail" (klik nama di page Staff, admin): maklumat staf, baki AL/MC/UPL ikut tahun, senarai cuti Approved, kalendar bulanan (MC merah, AL hijau, UPL oren, Pending garis putus-putus, Ahad/cuti umum dilorek, ✓ hari clock-in) + summary bulan (hari bekerja, cuti ikut jenis, hari kerja tolak cuti, hadir, tiada clock-in tanpa cuti). Baca `attendance` (clock-in) terus ikut bulan. Baca sahaja |
+| `src/components/StaffDetailPanel.jsx` | Panel "Staff detail" (klik nama di page Staff, admin): maklumat staf, baki AL/MC/UPL ikut tahun, senarai cuti Approved, kalendar bulanan (MC merah, AL hijau, UPL oren, Pending garis putus-putus, Ahad/cuti umum dilorek, ✓ hari clock-in) + summary bulan (hari bekerja, cuti ikut jenis, hari kerja tolak cuti, hadir, tiada clock-in tanpa cuti). Baca `attendance` (clock-in) terus ikut bulan. Export `StaffLeaveCalendar` = kalendar + summary yang sama untuk tab **Calendar** di page My Leave (staf lihat diri sendiri; tanpa `date_joined`/`date_left` kerana `payroll_employees` admin sahaja). Baca sahaja |
 | `src/lib/leaveCalendar.js` | Grid kalendar bulan (Isnin–Ahad), peta cuti ikut tarikh, senarai/jumlah cuti Approved setahun, tempoh berkhidmat, summary bulan (`monthSummary`) — ada test |
 | `src/lib/jobCards.js` | Helper job card — ada test |
 | `src/lib/carModels.js` | Label model disahkan, kumpulan dropdown, amaran model customer berbeza — ada test |

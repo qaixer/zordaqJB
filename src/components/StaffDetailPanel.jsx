@@ -149,6 +149,13 @@ function LeaveCalendar({ person, leaves, holidayNames, month, setMonth, employme
   </Card>
 }
 
+// Same calendar + month summary as the admin panel, for the staff's own My Leave page.
+export function StaffLeaveCalendar({ person, leaves, holidays = [], employment = {}, attendance = [] }) {
+  const [month, setMonth] = useState(() => todayLocal().slice(0, 7))
+  const holidayNames = useMemo(() => Object.fromEntries(holidays.map((row) => [row.holiday_date, row.name || 'Public holiday'])), [holidays])
+  return <LeaveCalendar person={person} leaves={leaves} holidayNames={holidayNames} month={month} setMonth={setMonth} employment={employment} attendance={attendance} />
+}
+
 export default function StaffDetailPanel({ person, employment = {}, leaves, balances, holidays = [], attendance = [], editorOpen = false, onClose, onEdit }) {
   const currentYear = yearLocal()
   const [year, setYear] = useState(currentYear)
