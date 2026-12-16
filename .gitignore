@@ -8,3 +8,6 @@ dist
 .netlify
 src/localSnapshot.js
 .codex-attachments
+
+# Supabase CLI (fail sementara selepas login/deploy)
+supabase/.temp/

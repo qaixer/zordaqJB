@@ -73,6 +73,10 @@ supabase functions deploy admin-update-password --project-ref uazvibzsttcazxdbzl
 
 Function ini mengesahkan sesi pemanggil dan peranan admin sebelum memanggil `inviteUserByEmail`. Link email akan membuka skrin lengkapkan nama, nama panggilan, dan kata laluan staff.
 
+### MCP untuk Claude & ChatGPT (`workshop-mcp`)
+
+Setup OAuth, deploy dan cara sambung: lihat [docs/MCP_SETUP.md](docs/MCP_SETUP.md).
+
 ## Deploy Vercel atau Netlify
 
 Build command: `npm run build`  

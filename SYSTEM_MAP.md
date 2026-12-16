@@ -8,6 +8,7 @@
 > 11 Dis 2026: halaman admin Diagnostic Reference + RPC `20261211150000_diag_reference_rpc.sql` (sudah di live 11 Dis, versi live `20261211143801`).
 > 11 Dis 2026: modul Pembantu Diagnostik AI, 8 table `diag_*` + view `diag_reference_verified` + extension `pg_trgm` (migration `20261211130000_diag_tables.sql`, sudah di live 11 Dis, versi live `20261211135636`).
 > 11 Dis 2026: Fasa 1 diagnostik: edge function `diag-agent` (bot Telegram "zordaq diag") + migration `20261211170000_diag_agent_phase1.sql` (3 table `diag_*` baru, guard punca, RPC service_role). Migration di live 12 Dis (versi `20261212002739`), `diag-agent` deploy 12 Dis.
+> 16 Dis 2026: MCP server `workshop-mcp` (Claude & ChatGPT, login OAuth 2.1 Supabase, consent `/oauth/consent`) + migration `20261216150000_attendance_source_ai.sql` (`attendance.source` `app`/`ai`, GPS NULL bila `ai`, RPC `attendance_clock_via_ai`). **Belum di live** — langkah dalam `docs/MCP_SETUP.md`.
 
 ## 1. Gambaran keseluruhan
 
@@ -34,7 +35,7 @@ Edge function shared: `invite-staff`, `admin-update-password`
 **Attendance**
 | Table | Fungsi |
 |---|---|
-| `attendance` | Rekod clock in/out (type `in`/`out`), GPS lat/lng, distance_m, edited_by_admin |
+| `attendance` | Rekod clock in/out (type `in`/`out`), GPS lat/lng, distance_m, edited_by_admin, `source` (`app` = GPS wajib; `ai` = melalui MCP, lat/lng/distance_m NULL, check `attendance_gps_by_source`). Staff insert terus hanya `source='app'`; rekod `ai` hanya melalui RPC `attendance_clock_via_ai` (token OAuth ada `client_id`). Payroll baca `staff_id/type/timestamp` sahaja — rekod `ai` dikira sama |
 | `attendance_audit_log` | Log setiap edit attendance oleh admin (wajib ada reason) |
 | `settings` | Satu baris (id=1): lokasi GPS bengkel (`workshop_lat`, `workshop_lng`) & `radius_m` untuk clock-in |
 
@@ -44,7 +45,7 @@ Edge function shared: `invite-staff`, `admin-update-password`
 | `leave_balances` | Had cuti setahun per staff per jenis (`MC`/`AL`/`UPL`), `limit_days`, `opening_used` |
 | `leave_requests` | Permohonan cuti, status `Pending`/`Approved`/`Rejected`, lampiran |
 
-Function/trigger: `prevent_duplicate_attendance`, `prevent_overlapping_leave_requests`, `ensure_leave_balances`, `leave_entitlements`, `leave_minimums`, `statutory_leave_min`, `enforce_statutory_leave_min`, `my_employment_dates`, `touch_settings_updated_at`
+Function/trigger: `prevent_duplicate_attendance`, `attendance_clock_via_ai(p_type)` (security definer, MCP sahaja), `prevent_overlapping_leave_requests`, `ensure_leave_balances`, `leave_entitlements`, `leave_minimums`, `statutory_leave_min`, `enforce_statutory_leave_min`, `my_employment_dates`, `touch_settings_updated_at`
 (`leave_entitlements`/`statutory_leave_min` baca `payroll_employees.date_joined/date_left` untuk had minimum & prorata. `my_employment_dates()` = security definer, pulangkan `date_joined/date_left` staf yang login sahaja — untuk tab Calendar di My Leave.)
 Cron: `leave-balances-new-year` (31 Dis, 16:05 UTC = 1 Jan 00:05 MYT)
 Storage bucket: `leave-attachments` (private)
@@ -76,8 +77,8 @@ Storage bucket: `job-photos` (private)
 | `google_calendar_oauth_states` | State OAuth sementara |
 
 Function: `move_appointment_to_job_card`, `touch_appointment_updated_at`, `touch_google_calendar_connection_updated_at`
-Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — kod ditarik dari live versi 10 pada 16 Dis 2026, indent dinormalkan termasuk ruang depan dalam SYSTEM_PROMPT, jadi deploy dari repo akan ganti versi 10 ke `supabase/functions/telegram-screenshot-agent/`; screenshot appointment → template `/appointment` guna Claude Haiku, hanya chat `SCAN_CHAT_ID`; secrets `SCAN_BOT_TOKEN`, `SCAN_WEBHOOK_SECRET`, `SCAN_CHAT_ID`, `ANTHROPIC_API_KEY`, pilihan `ANTHROPIC_MODEL`, `AUTO_SUBMIT`, `MAIN_WEBHOOK_URL`), `notify-telegram-ready`, `google-calendar-appointments`, `diag-agent` (bot zordaq diag, Fasa 1)
-`verify_jwt = false` untuk `google-calendar-appointments`, `telegram-appointment-webhook`, `telegram-screenshot-agent` & `diag-agent` (`supabase/config.toml`).
+Edge functions: `telegram-appointment-webhook` (bot ZordaqJB Notification), `telegram-screenshot-agent` (bot zordaq scan — kod ditarik dari live versi 10 pada 16 Dis 2026, indent dinormalkan termasuk ruang depan dalam SYSTEM_PROMPT, jadi deploy dari repo akan ganti versi 10 ke `supabase/functions/telegram-screenshot-agent/`; screenshot appointment → template `/appointment` guna Claude Haiku, hanya chat `SCAN_CHAT_ID`; secrets `SCAN_BOT_TOKEN`, `SCAN_WEBHOOK_SECRET`, `SCAN_CHAT_ID`, `ANTHROPIC_API_KEY`, pilihan `ANTHROPIC_MODEL`, `AUTO_SUBMIT`, `MAIN_WEBHOOK_URL`), `notify-telegram-ready`, `google-calendar-appointments`, `diag-agent` (bot zordaq diag, Fasa 1), `workshop-mcp` (MCP server untuk Claude/ChatGPT; Streamable HTTP stateless; auth Supabase OAuth 2.1 Server + dynamic client registration; semua query guna token staff, tiada service role; 12 tool: baca job card/kenderaan/appointment/attendance/cuti, tulis status job, appointment baru + sync Google Calendar, mohon cuti MC/AL, clock in/out `source='ai'`; guna salinan `supabase/functions/_shared/leave.js` & `date.js`; tiada secret baru, pilihan `MCP_PUBLIC_URL`; panduan `docs/MCP_SETUP.md`)
+`verify_jwt = false` untuk `google-calendar-appointments`, `telegram-appointment-webhook`, `telegram-screenshot-agent`, `diag-agent` & `workshop-mcp` (`supabase/config.toml`).
 
 **Diagnostik AI** (prefix `diag_`, modul baru; hanya baca `job_cards`, `vehicles`, `car_models`, `profiles`, `job_items`, `job_parts`)
 | Table | Fungsi |
@@ -162,12 +163,13 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/components/ServiceScheduleEditor.jsx` | Tab Edit gaya ProCare: Brand → Model → Variant → Mileage, tambah/edit/susun/padam item, tambah/padam mileage |
 | `src/components/DiagReferencePage.jsx` | Menu "Diagnostic Reference" (admin sahaja): senarai + tapis (model, kategori, status), tambah, edit (RPC `diag_reference_save`), import CSV (masuk belum disahkan), Verify (RPC `diag_reference_verify`, berasingan dari edit), Deactivate/Reactivate (reactivate kosongkan pengesahan) `diag_reference_data` |
 | `src/lib/diagReference.js` | Payload, status, tapisan, parse CSV data rujukan (padan car_models, kesan pendua) — ada test |
+| `src/components/OAuthConsentPage.jsx` + `src/lib/oauthConsent.js` | Halaman consent `/oauth/consent` (Allow/Deny connector Claude/ChatGPT, guna `supabase.auth.oauth.*`). Staff login dulu, URL kekal — ada test |
 | `src/components/CarModelPicker.jsx`, `ConfirmDialog.jsx` | Dropdown "Model kereta (disahkan)" + tambah model baru; dialog pengesahan dalam app |
 | `src/lib/geo.js`, `date.js`, `csv.js` | Jarak GPS, tarikh MYT, eksport CSV |
 | `src/lib/supabase.js` | Client Supabase (mod demo jika env kosong) |
 | `src/lib/googleCalendar.js` | Panggil edge function `google-calendar-appointments` |
 | `supabase/migrations/` | Sejarah schema (001–015, kemudian format timestamp) |
-| `supabase/functions/` | `invite-staff`, `admin-update-password`, `notify-telegram-ready`, `telegram-appointment-webhook`, `telegram-screenshot-agent`, `google-calendar-appointments`, `diag-agent` (test: `deno test supabase/functions/diag-agent/`) |
+| `supabase/functions/` | `invite-staff`, `admin-update-password`, `notify-telegram-ready`, `telegram-appointment-webhook`, `telegram-screenshot-agent`, `google-calendar-appointments`, `diag-agent` (test: `deno test supabase/functions/diag-agent/`), `workshop-mcp` (test: `node --test supabase/functions/workshop-mcp/`), `_shared/` (salinan `src/lib/leave.js` & `date.js`, disemak oleh `src/lib/sharedCopies.test.js`) |
 | `public/` | PWA: `manifest.webmanifest`, `sw.js`, logo |
 
 Build `pnpm build` · Test `node --test src/lib/*.test.js` · Nota sejarah keputusan: `SOFTWARE.md` · Setup & secret: `README.md`.
