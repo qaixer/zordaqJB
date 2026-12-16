@@ -12,3 +12,6 @@ verify_jwt = false
 
 [functions.workshop-mcp]
 verify_jwt = false
+
+[functions.pitstop-sync-bot]
+verify_jwt = false
