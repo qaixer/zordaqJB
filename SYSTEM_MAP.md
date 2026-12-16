@@ -9,7 +9,7 @@
 > 11 Dis 2026: modul Pembantu Diagnostik AI, 8 table `diag_*` + view `diag_reference_verified` + extension `pg_trgm` (migration `20261211130000_diag_tables.sql`, sudah di live 11 Dis, versi live `20261211135636`).
 > 11 Dis 2026: Fasa 1 diagnostik: edge function `diag-agent` (bot Telegram "zordaq diag") + migration `20261211170000_diag_agent_phase1.sql` (3 table `diag_*` baru, guard punca, RPC service_role). Migration di live 12 Dis (versi `20261212002739`), `diag-agent` deploy 12 Dis.
 > 16 Dis 2026: MCP server `workshop-mcp` (Claude & ChatGPT, login OAuth 2.1 Supabase, consent `/oauth/consent`) + migration `20261216150000_attendance_source_ai.sql` (`attendance.source` `app`/`ai`, GPS NULL bila `ai`, RPC `attendance_clock_via_ai`). Sudah di live 16 Dis (function `workshop-mcp` deploy, OAuth 2.1 Server aktif, migration dijalankan melalui SQL Editor — tiada dalam sejarah migration). Panduan: `docs/MCP_SETUP.md`.
-> 16 Dis 2026: edge function `pitstop-sync-bot` (bot Telegram "Zordaq_pitstop_bot", berasingan dari bot utama) — `/sync` cetus GitHub Actions repo `qaixer/pitstop-sync` (tarik bayaran + no kereta dari portal Pitstop, CSV dihantar melalui bot ZordaqJB Notification). Tiada table, tiada kesan payroll. Belum deploy.
+> 16 Dis 2026: edge function `pitstop-sync-bot` (bot Telegram "Zordaq_pitstop_bot", berasingan dari bot utama) — `/sync` cetus GitHub Actions repo `qaixer/pitstop-sync` (tarik bayaran + no kereta dari portal Pitstop, CSV dihantar melalui bot ZordaqJB Notification). Tiada table, tiada kesan payroll. Sudah di live 16 Dis (function deploy, secrets diset, webhook Zordaq_pitstop_bot diset, diuji hujung-ke-hujung).
 
 ## 1. Gambaran keseluruhan
 
