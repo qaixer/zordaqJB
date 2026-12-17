@@ -1,4 +1,4 @@
-import { Component, useEffect, useMemo, useState } from 'react'
+import { Component, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle, ArrowRight, CalendarDays, CalendarRange, Check, ChevronDown, ClipboardList, Clock3, Download, Gauge, History, LogOut,
   KeyRound, Mail, MapPin, Menu, Palmtree, PanelLeft, Plus, Settings, ShieldCheck, Smartphone, UserRound,
@@ -15,6 +15,9 @@ import CarModelsPage from './components/CarModelsPage'
 import ServiceSchedulePage from './components/ServiceSchedulePage'
 import DiagReferencePage from './components/DiagReferencePage'
 import OAuthConsentPage from './components/OAuthConsentPage'
+import NotificationsAdmin from './components/NotificationsAdmin'
+import { NotificationBell, NotificationsCard, NotificationsInbox } from './components/Notifications'
+import { markMyNotification, splitMyNotifications } from './lib/notifications'
 import { isOAuthConsentPath } from './lib/oauthConsent'
 import StaffDetailPanel, { StaffLeaveCalendar } from './components/StaffDetailPanel'
 import { cleanMileage } from './lib/serviceSchedule'
@@ -226,8 +229,8 @@ function Sidebar({ user, active, setActive, onSignOut, open, setOpen }) {
   </aside></>
 }
 
-function Header({ user, title, onMenu }) {
-  return <header className="flex items-center justify-between gap-4 border-b border-white/10 px-4 py-4 sm:px-8"><div className="flex items-center gap-3"><button className="rounded-xl p-2 text-slate-400 hover:bg-white/5 lg:hidden" onClick={onMenu}><Menu size={20} /></button><div><div className="text-xs font-medium text-slate-500">{new Intl.DateTimeFormat('en-MY', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Asia/Kuala_Lumpur' }).format(new Date())}</div><h1 className="text-xl font-black tracking-tight text-white sm:text-2xl">{title}</h1></div></div><div className="hidden items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-400 sm:flex"><span className="h-2 w-2 rounded-full bg-lime shadow-[0_0_10px_#b9ef70]" /> {user.nickname} · {user.role === 'admin' ? 'Owner' : 'Staff'}</div></header>
+function Header({ user, title, onMenu, notificationCount = 0, onOpenInbox }) {
+  return <header className="flex items-center justify-between gap-4 border-b border-white/10 px-4 py-4 sm:px-8"><div className="flex items-center gap-3"><button className="rounded-xl p-2 text-slate-400 hover:bg-white/5 lg:hidden" onClick={onMenu}><Menu size={20} /></button><div><div className="text-xs font-medium text-slate-500">{new Intl.DateTimeFormat('en-MY', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Asia/Kuala_Lumpur' }).format(new Date())}</div><h1 className="text-xl font-black tracking-tight text-white sm:text-2xl">{title}</h1></div></div><div className="flex items-center gap-2"><NotificationBell count={notificationCount} onOpen={onOpenInbox} /><div className="hidden items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-400 sm:flex"><span className="h-2 w-2 rounded-full bg-lime shadow-[0_0_10px_#b9ef70]" /> {user.nickname} · {user.role === 'admin' ? 'Owner' : 'Staff'}</div></div></header>
 }
 
 function ClockCard({ user, settings, attendance, onClock, notice }) {
@@ -593,9 +596,13 @@ function GoogleCalendarCard() {
   return <Card><div className="flex items-start gap-3"><div className="grid h-10 w-10 place-items-center rounded-2xl bg-lime/15 text-lime"><CalendarRange size={19} /></div><div className="min-w-0 flex-1"><Badge tone={status.connected ? 'green' : 'neutral'}>{status.loading ? 'Checking' : status.connected ? 'Connected' : 'Not connected'}</Badge><h3 className="mt-3 font-bold text-white">Google Calendar</h3><p className="mt-1 text-sm leading-relaxed text-slate-400">Appointments created here will be written to the connected Google Calendar for the AI agent to read.</p>{status.connected && <p className="mt-3 text-xs text-slate-500">{status.email || 'Google account'} · calendar: {status.calendar_id || 'primary'}</p>}{message && <div className="mt-4 rounded-2xl bg-red-400/10 p-3 text-sm text-red-100">{message}</div>}<Button className="mt-5" onClick={connect} disabled={busy || status.loading}>{busy ? 'Opening Google…' : status.connected ? 'Reconnect Google Calendar' : 'Connect Google Calendar'}</Button></div></div></Card>
 }
 
-function SettingsPage({ settings, onSave, rejectedLeaveCount, onDeleteRejectedLeaves }) {
+function SettingsPage({ user, users, settings, onSave, rejectedLeaveCount, onDeleteRejectedLeaves, onNotificationsChanged }) {
   const [form, setForm] = useState(settings)
-  return <div className="grid gap-5 lg:grid-cols-2"><Card><Badge tone="blue">Workshop</Badge><h2 className="mt-3 text-xl font-black text-white">Location settings</h2><p className="mt-1 text-sm text-slate-500">Staff can only clock in/out within the configured radius.</p><form className="mt-5 grid gap-4" onSubmit={(e) => { e.preventDefault(); onSave({ ...form, workshop_lat: Number(form.workshop_lat), workshop_lng: Number(form.workshop_lng), radius_m: Number(form.radius_m) }) }}><Field label="Latitude"><Input type="number" step="any" value={form.workshop_lat} onChange={(e) => setForm({ ...form, workshop_lat: e.target.value })} /></Field><Field label="Longitude"><Input type="number" step="any" value={form.workshop_lng} onChange={(e) => setForm({ ...form, workshop_lng: e.target.value })} /></Field><Field label="Allowed radius (metres)"><Input type="number" min="10" value={form.radius_m} onChange={(e) => setForm({ ...form, radius_m: e.target.value })} /></Field><Button type="submit"><Check size={16} /> Save settings</Button></form></Card><Card><div className="flex items-start gap-3"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-electric/15 text-electric"><MapPin size={19} /></div><div><h3 className="font-bold text-white">How to get coordinates</h3><p className="mt-1 text-sm leading-relaxed text-slate-400">Open Google Maps at the workshop, long-press the workshop point, and copy the latitude/longitude. Set the radius based on the parking area.</p></div></div><div className="mt-5 rounded-2xl bg-white/[.04] p-4"><div className="text-xs uppercase tracking-wide text-slate-500">Active coordinates</div><div className="mt-2 font-mono text-sm text-electric">{Number(form.workshop_lat).toFixed(5)}, {Number(form.workshop_lng).toFixed(5)}</div><div className="mt-1 text-xs text-slate-500">Radius {form.radius_m} meter · Malaysia time</div></div><div className="mt-5 rounded-2xl border border-ember/20 bg-ember/10 p-4 text-sm text-ember">Test clock in after saving so staff are not blocked by outdated coordinates.</div></Card><Card className="border-red-300/20 bg-red-400/[.04]"><div className="flex items-start gap-3"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-red-400/15 text-red-200"><Trash2 size={19} /></div><div className="min-w-0"><Badge tone="red">Admin only</Badge><h3 className="mt-3 font-bold text-white">Rejected leave cleanup</h3><p className="mt-1 text-sm leading-relaxed text-slate-400">Delete all leave records that were rejected. This action cannot be undone.</p><Button type="button" variant="danger" className="mt-5" disabled={!rejectedLeaveCount} onClick={onDeleteRejectedLeaves}><Trash2 size={16} /> {rejectedLeaveCount ? `Delete ${rejectedLeaveCount} rejected record${rejectedLeaveCount === 1 ? '' : 's'}` : 'No rejected records'}</Button></div></div></Card><GoogleCalendarCard /></div>
+  const [tab, setTab] = useState('workshop')
+  const tabs = [{ id: 'workshop', label: 'Workshop' }, { id: 'notifications', label: 'Notifications' }]
+  const tabBar = <div className="inline-flex w-fit rounded-2xl border border-white/10 bg-ink/60 p-1">{tabs.map((t) => <button key={t.id} type="button" onClick={() => setTab(t.id)} className={`min-h-9 rounded-xl px-4 text-sm font-semibold transition ${tab === t.id ? 'bg-electric text-ink' : 'text-slate-300 hover:text-white'}`}>{t.label}</button>)}</div>
+  if (tab === 'notifications') return <div className="grid gap-5">{tabBar}<NotificationsAdmin user={user} users={users} onChanged={onNotificationsChanged} /></div>
+  return <div className="grid gap-5">{tabBar}<div className="grid gap-5 lg:grid-cols-2"><Card><Badge tone="blue">Workshop</Badge><h2 className="mt-3 text-xl font-black text-white">Location settings</h2><p className="mt-1 text-sm text-slate-500">Staff can only clock in/out within the configured radius.</p><form className="mt-5 grid gap-4" onSubmit={(e) => { e.preventDefault(); onSave({ ...form, workshop_lat: Number(form.workshop_lat), workshop_lng: Number(form.workshop_lng), radius_m: Number(form.radius_m) }) }}><Field label="Latitude"><Input type="number" step="any" value={form.workshop_lat} onChange={(e) => setForm({ ...form, workshop_lat: e.target.value })} /></Field><Field label="Longitude"><Input type="number" step="any" value={form.workshop_lng} onChange={(e) => setForm({ ...form, workshop_lng: e.target.value })} /></Field><Field label="Allowed radius (metres)"><Input type="number" min="10" value={form.radius_m} onChange={(e) => setForm({ ...form, radius_m: e.target.value })} /></Field><Button type="submit"><Check size={16} /> Save settings</Button></form></Card><Card><div className="flex items-start gap-3"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-electric/15 text-electric"><MapPin size={19} /></div><div><h3 className="font-bold text-white">How to get coordinates</h3><p className="mt-1 text-sm leading-relaxed text-slate-400">Open Google Maps at the workshop, long-press the workshop point, and copy the latitude/longitude. Set the radius based on the parking area.</p></div></div><div className="mt-5 rounded-2xl bg-white/[.04] p-4"><div className="text-xs uppercase tracking-wide text-slate-500">Active coordinates</div><div className="mt-2 font-mono text-sm text-electric">{Number(form.workshop_lat).toFixed(5)}, {Number(form.workshop_lng).toFixed(5)}</div><div className="mt-1 text-xs text-slate-500">Radius {form.radius_m} meter · Malaysia time</div></div><div className="mt-5 rounded-2xl border border-ember/20 bg-ember/10 p-4 text-sm text-ember">Test clock in after saving so staff are not blocked by outdated coordinates.</div></Card><Card className="border-red-300/20 bg-red-400/[.04]"><div className="flex items-start gap-3"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-red-400/15 text-red-200"><Trash2 size={19} /></div><div className="min-w-0"><Badge tone="red">Admin only</Badge><h3 className="mt-3 font-bold text-white">Rejected leave cleanup</h3><p className="mt-1 text-sm leading-relaxed text-slate-400">Delete all leave records that were rejected. This action cannot be undone.</p><Button type="button" variant="danger" className="mt-5" disabled={!rejectedLeaveCount} onClick={onDeleteRejectedLeaves}><Trash2 size={16} /> {rejectedLeaveCount ? `Delete ${rejectedLeaveCount} rejected record${rejectedLeaveCount === 1 ? '' : 's'}` : 'No rejected records'}</Button></div></div></Card><GoogleCalendarCard /></div></div>
 }
 
 class AppErrorBoundary extends Component {
@@ -645,6 +652,11 @@ function App() {
   const [carModels, setCarModels] = useState(() => readLocalData('carModels', isSupabaseConfigured ? [] : DEMO_CAR_MODELS))
   const [appointments, setAppointments] = useState(() => readLocalData('appointments', isSupabaseConfigured ? [] : seedAppointments()))
   const [notice, setNotice] = useState({})
+  // Notifikasi untuk user yang login: baris staff_notification_recipients + embed staff_notifications.
+  const [myNotificationRows, setMyNotificationRows] = useState([])
+  const myNotifications = useMemo(() => splitMyNotifications(myNotificationRows), [myNotificationRows])
+  // Naik setiap fetch dan setiap Faham/X: jawapan fetch yang lebih lama diabaikan supaya tak timpa status baru.
+  const notificationSeq = useRef(0)
 
   useEffect(() => {
     if (!notice.message) return undefined
@@ -803,6 +815,34 @@ function App() {
   }
 
   useEffect(() => { if (user) refreshJobCards() }, [user])
+
+  async function refreshMyNotifications() {
+    if (!user || !isSupabaseConfigured) return
+    const seq = ++notificationSeq.current
+    const { data, error } = await supabase.from('staff_notification_recipients')
+      .select('notification_id, acknowledged_at, dismissed_at, deleted_at, staff_notifications(id, header, content, mode, source, created_at)')
+      .eq('staff_id', user.id).is('deleted_at', null)
+    if (seq !== notificationSeq.current) return
+    if (error) { console.warn('notifications', error.message); return }
+    setMyNotificationRows(data || [])
+  }
+  // Tiada realtime: muat bila login, bila buka main page / Inbox, dan bila app dibuka semula.
+  useEffect(() => { if (!user) { notificationSeq.current += 1; setMyNotificationRows([]) } else void refreshMyNotifications() }, [user?.id])
+  useEffect(() => { if (user && ['dashboard', 'overview', 'inbox'].includes(active)) void refreshMyNotifications() }, [active])
+  useEffect(() => {
+    function onVisible() { if (document.visibilityState === 'visible') void refreshMyNotifications() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [user?.id])
+  async function updateMyNotification(id, rpc, field) {
+    notificationSeq.current += 1
+    const { data, error } = await supabase.rpc(rpc, { p_notification_id: id })
+    notificationSeq.current += 1
+    if (error) { setNotice({ type: 'error', message: error.message }); await refreshMyNotifications(); return }
+    setMyNotificationRows((rows) => markMyNotification(rows, id, field, data || nowIso()))
+  }
+  const acknowledgeNotification = (id) => updateMyNotification(id, 'acknowledge_staff_notification', 'acknowledged_at')
+  const dismissNotification = (id) => updateMyNotification(id, 'dismiss_staff_notification', 'dismissed_at')
 
   function login(nextUser) {
     const merged = users.find((item) => item.id === nextUser.id) || nextUser
@@ -1276,23 +1316,25 @@ function App() {
   if (!user) return inviteMode && isSupabaseConfigured ? <InviteSetupScreen onComplete={login} /> : <AuthScreen onLogin={login} />
   // Consent connector MCP (Claude / ChatGPT). Staff login dulu (URL & authorization_id kekal), kemudian Allow/Deny.
   if (consentMode && isSupabaseConfigured) return <OAuthConsentPage user={user} onDone={() => { window.history.replaceState({}, '', '/'); setConsentMode(false) }} />
-  const titles = { dashboard: 'Today', appointments: 'Appointments', leave: 'My Leave', overview: 'Operations overview', people: 'Staff', attendance: 'Attendance', 'leave-admin': 'Leave Requests', settings: 'Workshop settings', account: 'Account', 'job-cards': 'Job Cards', 'vehicle-history': 'Vehicle History', 'car-models': 'Car Models', 'service-schedule': 'Service Schedule', 'diag-reference': 'Diagnostic Reference' }
+  const titles = { dashboard: 'Today', appointments: 'Appointments', leave: 'My Leave', overview: 'Operations overview', people: 'Staff', attendance: 'Attendance', 'leave-admin': 'Leave Requests', settings: 'Workshop settings', account: 'Account', 'job-cards': 'Job Cards', 'vehicle-history': 'Vehicle History', 'car-models': 'Car Models', 'service-schedule': 'Service Schedule', 'diag-reference': 'Diagnostic Reference', inbox: 'Inbox' }
   let page
-  if (active === 'dashboard') page = <StaffDashboard user={user} attendance={attendance} settings={settings} leaves={leaves} balances={effectiveBalances} appointments={appointments} jobCards={jobCards} onClock={clock} notice={notice} setActive={setActive} />
+  const notificationsCard = <NotificationsCard items={myNotifications.active} onAcknowledge={acknowledgeNotification} onDismiss={dismissNotification} onOpenInbox={() => setActive('inbox')} hideWhenEmpty={user.role === 'admin'} />
+  if (active === 'dashboard') page = <div className="grid gap-5">{notificationsCard}<StaffDashboard user={user} attendance={attendance} settings={settings} leaves={leaves} balances={effectiveBalances} appointments={appointments} jobCards={jobCards} onClock={clock} notice={notice} setActive={setActive} /></div>
+  if (active === 'inbox') page = <NotificationsInbox items={myNotifications.inbox} onAcknowledge={acknowledgeNotification} />
   if (active === 'appointments') page = <AppointmentsPage user={user} appointments={appointments} vehicles={vehicles} carModels={carModels} onSave={saveAppointment} onDelete={deleteAppointment} onMoveToJobCard={moveAppointmentToJobCard} />
   if (active === 'leave') page = <LeavePage user={user} leaves={leaves} balances={effectiveBalances} holidays={holidays} attendance={attendance} employment={employment[user.id]} onSubmit={submitLeave} onCancel={cancelLeave} />
-  if (active === 'overview') page = <AdminOverview users={users} attendance={attendance} leaves={leaves} appointments={appointments} setActive={setActive} />
+  if (active === 'overview') page = <div className="grid gap-5">{notificationsCard}<AdminOverview users={users} attendance={attendance} leaves={leaves} appointments={appointments} setActive={setActive} /></div>
   if (active === 'people') page = <PeoplePage users={users} leaves={leaves} balances={effectiveBalances} attendance={attendance} minimums={minimums} employment={employment} holidays={holidays} onToggle={toggleUser} onBalanceSave={saveBalance} onEdit={editUser} onInvite={inviteStaff} />
   if (active === 'attendance') page = <AttendancePage users={users} attendance={attendance} leaves={leaves} onSave={saveAttendance} onDelete={deleteAttendance} />
   if (active === 'leave-admin') page = <LeaveAdminPage users={users} leaves={leaves} balances={effectiveBalances} onDecision={decideLeave} onAdd={addLeaveForStaff} />
-  if (active === 'settings') page = <SettingsPage settings={settings} onSave={saveSettings} rejectedLeaveCount={leaves.filter((item) => item.status === 'Rejected').length} onDeleteRejectedLeaves={deleteRejectedLeaves} />
+  if (active === 'settings') page = <SettingsPage user={user} users={users} onNotificationsChanged={refreshMyNotifications} settings={settings} onSave={saveSettings} rejectedLeaveCount={leaves.filter((item) => item.status === 'Rejected').length} onDeleteRejectedLeaves={deleteRejectedLeaves} />
   if (active === 'account') page = <AccountPage user={user} onChangePassword={changeOwnPassword} />
   if (active === 'job-cards') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} carModels={carModels} onCreateCarModel={createCarModel} onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />
   if (active === 'service-schedule') page = <ServiceSchedulePage carModels={carModels} isAdmin={user.role === 'admin'} />
   if (active === 'car-models' && user.role === 'admin') page = <CarModelsPage carModels={carModels} vehicles={vehicles} onSave={saveCarModel} onDelete={deleteCarModel} />
   if (active === 'diag-reference' && user.role === 'admin') page = <DiagReferencePage user={user} users={users} carModels={carModels} />
   if (active === 'vehicle-history') page = <JobCardsPage user={user} users={users} jobs={jobCards} vehicles={vehicles} carModels={carModels} onCreateCarModel={createCarModel} isHistoryPage onSave={saveJobCard} onUpload={uploadJobPhotos} onDeletePhoto={deleteJobPhoto} />
-  return <div className="min-h-screen bg-ink text-white lg:flex"><Sidebar user={user} active={active} setActive={setActive} onSignOut={signOut} open={menuOpen} setOpen={setMenuOpen} /><div className="min-w-0 flex-1"><Header user={user} title={titles[active]} onMenu={() => setMenuOpen(true)} /><main className="mx-auto max-w-7xl p-4 pb-24 sm:p-8">{notice.message && active !== 'dashboard' && <div className={`mb-5 rounded-2xl border px-4 py-3 text-sm ${notice.type === 'error' ? 'border-red-300/20 bg-red-400/10 text-red-100' : 'border-lime/20 bg-lime/10 text-lime'}`}>{notice.message}</div>}{page}</main><div className="fixed bottom-4 right-4 hidden items-center gap-2 rounded-full border border-white/10 bg-panel/90 px-3 py-2 text-[11px] text-slate-400 shadow-xl sm:flex"><span className="h-2 w-2 rounded-full bg-lime" /> Asia/Kuala Lumpur</div></div></div>
+  return <div className="min-h-screen bg-ink text-white lg:flex"><Sidebar user={user} active={active} setActive={setActive} onSignOut={signOut} open={menuOpen} setOpen={setMenuOpen} /><div className="min-w-0 flex-1"><Header user={user} title={titles[active]} onMenu={() => setMenuOpen(true)} notificationCount={myNotifications.unacknowledged} onOpenInbox={() => setActive('inbox')} /><main className="mx-auto max-w-7xl p-4 pb-24 sm:p-8">{notice.message && active !== 'dashboard' && <div className={`mb-5 rounded-2xl border px-4 py-3 text-sm ${notice.type === 'error' ? 'border-red-300/20 bg-red-400/10 text-red-100' : 'border-lime/20 bg-lime/10 text-lime'}`}>{notice.message}</div>}{page}</main><div className="fixed bottom-4 right-4 hidden items-center gap-2 rounded-full border border-white/10 bg-panel/90 px-3 py-2 text-[11px] text-slate-400 shadow-xl sm:flex"><span className="h-2 w-2 rounded-full bg-lime" /> Asia/Kuala Lumpur</div></div></div>
 }
 
 export default function AppWithErrorBoundary() {
