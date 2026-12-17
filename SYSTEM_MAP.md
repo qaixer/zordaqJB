@@ -13,7 +13,8 @@
 
 > 16 Dis 2026 (payroll): table `payroll_meal_ledger` + edge function `payroll-gxbank-ingest` (rekod duit makan GXBank dari Gmail). Tiada kesan workshop.
 > 17 Dis 2026: notifikasi dalaman admin → staff: table `staff_notifications` + `staff_notification_recipients`, RPC `send_staff_notification`, `acknowledge_staff_notification`, `dismiss_staff_notification` (migration `20261217090000_staff_notifications.sql`, sudah di live 17 Dis). Tiada kesan payroll.
-> 17 Dis 2026: status ABSENT (tidak hadir tanpa kebenaran): table `attendance_absences` + `attendance_absence_audit`, RPC `mark_attendance_absent`, `resolve_attendance_absence`, `link_leave_to_absences`, cron `attendance-auto-absent` → `mark_unrecorded_absences()` (migration `20261217120000_attendance_absences.sql`, **BELUM di live**; cron dalam `supabase/manual/attendance_auto_absent_cron.sql`, jalankan sendiri SELEPAS PR payroll). **Payroll belum potong ABSENT** sehingga PR payroll baca table ini.
+> 17 Dis 2026: status ABSENT (tidak hadir tanpa kebenaran): table `attendance_absences` + `attendance_absence_audit`, RPC `mark_attendance_absent`, `resolve_attendance_absence`, `link_leave_to_absences`, cron `attendance-auto-absent` → `mark_unrecorded_absences()` (migration `20261217120000_attendance_absences.sql`, sudah di live 17 Dis; cron dalam `supabase/manual/attendance_auto_absent_cron.sql`, dijadual semula di live 17 Dis selepas PR payroll merge, aktif).
+> 17 Dis 2026 (payroll): payroll **potong ABSENT** (s18A, gaji tidak diperoleh, bukan s24): baca `attendance_absences` `status = 'absent'` bulan variabel (`previousMonth`), formula sama dengan UPL, baris slip berasingan "Unpaid absence". Tiada migration, tiada perubahan table workshop.
 
 ## 1. Gambaran keseluruhan
 
@@ -64,10 +65,10 @@ Storage bucket: `leave-attachments` (private)
 RLS: admin penuh (`is_admin()`); staff SELECT baris penerima sendiri (`deleted_at is null`) dan notifikasi berkaitan. Anon di-revoke.
 RPC: `send_staff_notification(header, content, mode, staff_ids[], all_staff)` (security invoker, admin sahaja; notifikasi + penerima dalam satu transaksi; `all_staff` = profile aktif role `staff`, penerima mesti aktif), `acknowledge_staff_notification(id)` & `dismiss_staff_notification(id)` (security definer, baris `auth.uid()` sahaja, set sekali, tiada undo).
 
-**ABSENT — tidak hadir tanpa kebenaran** (Akta Kerja s18A/s60F/s15(2); payroll AKAN baca, PR payroll berasingan)
+**ABSENT — tidak hadir tanpa kebenaran** (Akta Kerja s18A/s60F/s15(2); payroll baca untuk potongan s18A)
 | Table | Fungsi |
 |---|---|
-| `attendance_absences` | Satu baris per staff per tarikh, `unique (staff_id, absence_date)`. Kolum: `id`, `staff_id` → profiles, `absence_date` (date, waktu Malaysia), `status` (`absent` = ABSENT aktif, tak dibayar / `leave` = ditukar ke MC/AL/UPL, lihat `leave_request_id` / `present` = ditukar ke hadir), `leave_request_id` → leave_requests (on delete set null), `source` (`admin`/`system` = siapa tanda ABSENT asal), `set_by` (NULL = sistem), `reason` (sebab perubahan terakhir, 1–500 aksara), `created_at`, `updated_by` (NULL = sistem), `updated_at`. Tiada delete (sejarah kekal). **Payroll baca `status = 'absent'` sahaja**, dan mesti abaikan tarikh yang ada clock-in atau cuti Approved (elak potong dua kali) |
+| `attendance_absences` | Satu baris per staff per tarikh, `unique (staff_id, absence_date)`. Kolum: `id`, `staff_id` → profiles, `absence_date` (date, waktu Malaysia), `status` (`absent` = ABSENT aktif, tak dibayar / `leave` = ditukar ke MC/AL/UPL, lihat `leave_request_id` / `present` = ditukar ke hadir), `leave_request_id` → leave_requests (on delete set null), `source` (`admin`/`system` = siapa tanda ABSENT asal), `set_by` (NULL = sistem), `reason` (sebab perubahan terakhir, 1–500 aksara), `created_at`, `updated_by` (NULL = sistem), `updated_at`. Tiada delete (sejarah kekal). **Payroll baca `status = 'absent'` sahaja** (kolum `staff_id`, `absence_date`, `status`), dan abaikan (masuk `problems`) tarikh yang ada clock-in, cuti Approved (UPL dikira sekali sebagai UPL; MC/AL bergaji), Ahad/cuti umum, atau di luar `date_joined..date_left` |
 | `attendance_absence_audit` | Log setiap insert/update `attendance_absences` (old/new status, leave_request_id, changed_by NULL = sistem, reason). Ditulis oleh trigger sahaja; admin baca |
 
 RLS: admin select/insert/update (tiada delete); staff SELECT baris sendiri. Anon di-revoke.
@@ -146,8 +147,8 @@ Edge function payroll: `payroll-gxbank-ingest` (`supabase/functions/payroll-gxba
 ```
 WORKSHOP                              PAYROLL
 attendance      ──(payroll baca)──►  payroll_items.attendance_summary
-attendance_absences ─(payroll AKAN baca, status='absent')─► potongan s18A (PR payroll)
-leave_requests  ──(payroll baca)──►  potongan / UPL
+attendance_absences ─(payroll baca, status='absent')─► potongan s18A (`summarizeAbsences`, `payroll_items.attendance_summary.absence`)
+leave_requests  ──(payroll baca)──►  potongan / UPL (semua jenis Approved dibaca untuk semak ABSENT bertindih)
 leave_balances  ──(payroll baca)──►  baki cuti
 profiles  ◄──────────── kedua-dua ────────────►  payroll_employees.staff_id
 
@@ -170,7 +171,7 @@ payroll_company.work_end                ──(workshop baca)──► senarai "
 
 1. Ubah table milik module sendiri → OK dalam repo module tu.
 2. Ubah table **SHARED** (`profiles`, function `is_admin`, dll) → semak kesan pada kedua-dua app dulu, beritahu Paan.
-3. Ubah kolum table workshop yang **dibaca oleh payroll** (attendance, leave_*) → semak kod payroll juga sebelum ubah/rename/padam kolum.
+3. Ubah kolum table workshop yang **dibaca oleh payroll** (attendance, leave_*, attendance_absences) → semak kod payroll juga sebelum ubah/rename/padam kolum.
 3a. Ubah kolum `payroll_employees.date_joined/date_left`, `payroll_public_holidays` atau `payroll_company.work_end` dalam repo payroll → semak kod workshop (`src/App.jsx`, `src/lib/leave.js`, `src/components/AbsencePanel.jsx`, fungsi cuti & ABSENT) dulu.
 4. Table baru: ikut prefix — payroll guna `payroll_`; workshop ikut nama domain (`job_`, `leave_`, `attendance_`, `appointment`).
 5. Semua table wajib RLS enabled.
