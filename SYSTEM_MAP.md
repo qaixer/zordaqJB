@@ -12,7 +12,8 @@
 > 16 Dis 2026: edge function `pitstop-sync-bot` (bot Telegram "Zordaq_pitstop_bot", berasingan dari bot utama) — `/sync` cetus GitHub Actions repo `qaixer/pitstop-sync` (tarik bayaran + no kereta dari portal Pitstop, CSV dihantar melalui bot ZordaqJB Notification). Tiada table, tiada kesan payroll. Sudah di live 16 Dis (function deploy, secrets diset, webhook Zordaq_pitstop_bot diset, diuji hujung-ke-hujung).
 
 > 16 Dis 2026 (payroll): table `payroll_meal_ledger` + edge function `payroll-gxbank-ingest` (rekod duit makan GXBank dari Gmail). Tiada kesan workshop.
-> 17 Dis 2026: notifikasi dalaman admin → staff: table `staff_notifications` + `staff_notification_recipients`, RPC `send_staff_notification`, `acknowledge_staff_notification`, `dismiss_staff_notification` (migration `20261217090000_staff_notifications.sql`, **BELUM di live**). Tiada kesan payroll.
+> 17 Dis 2026: notifikasi dalaman admin → staff: table `staff_notifications` + `staff_notification_recipients`, RPC `send_staff_notification`, `acknowledge_staff_notification`, `dismiss_staff_notification` (migration `20261217090000_staff_notifications.sql`, sudah di live 17 Dis). Tiada kesan payroll.
+> 17 Dis 2026: status ABSENT (tidak hadir tanpa kebenaran): table `attendance_absences` + `attendance_absence_audit`, RPC `mark_attendance_absent`, `resolve_attendance_absence`, `link_leave_to_absences`, cron `attendance-auto-absent` → `mark_unrecorded_absences()` (migration `20261217120000_attendance_absences.sql` + `20261217120100_attendance_auto_absent_cron.sql`, **BELUM di live**). **Payroll belum potong ABSENT** sehingga PR payroll baca table ini.
 
 ## 1. Gambaran keseluruhan
 
@@ -62,6 +63,17 @@ Storage bucket: `leave-attachments` (private)
 
 RLS: admin penuh (`is_admin()`); staff SELECT baris penerima sendiri (`deleted_at is null`) dan notifikasi berkaitan. Anon di-revoke.
 RPC: `send_staff_notification(header, content, mode, staff_ids[], all_staff)` (security invoker, admin sahaja; notifikasi + penerima dalam satu transaksi; `all_staff` = profile aktif role `staff`, penerima mesti aktif), `acknowledge_staff_notification(id)` & `dismiss_staff_notification(id)` (security definer, baris `auth.uid()` sahaja, set sekali, tiada undo).
+
+**ABSENT — tidak hadir tanpa kebenaran** (Akta Kerja s18A/s60F/s15(2); payroll AKAN baca, PR payroll berasingan)
+| Table | Fungsi |
+|---|---|
+| `attendance_absences` | Satu baris per staff per tarikh, `unique (staff_id, absence_date)`. Kolum: `id`, `staff_id` → profiles, `absence_date` (date, waktu Malaysia), `status` (`absent` = ABSENT aktif, tak dibayar / `leave` = ditukar ke MC/AL/UPL, lihat `leave_request_id` / `present` = ditukar ke hadir), `leave_request_id` → leave_requests (on delete set null), `source` (`admin`/`system` = siapa tanda ABSENT asal), `set_by` (NULL = sistem), `reason` (sebab perubahan terakhir, 1–500 aksara), `created_at`, `updated_by` (NULL = sistem), `updated_at`. Tiada delete (sejarah kekal). **Payroll baca `status = 'absent'` sahaja**, dan mesti abaikan tarikh yang ada clock-in atau cuti Approved (elak potong dua kali) |
+| `attendance_absence_audit` | Log setiap insert/update `attendance_absences` (old/new status, leave_request_id, changed_by NULL = sistem, reason). Ditulis oleh trigger sahaja; admin baca |
+
+RLS: admin select/insert/update (tiada delete); staff SELECT baris sendiri. Anon di-revoke.
+Function/trigger: `attendance_absences_guard` (BEFORE UPDATE: kolum kunci tak boleh ubah, stamp `updated_*`), `attendance_absences_audit` (AFTER, tulis audit), `attendance_absence_candidates(date)` (siapa layak "Tiada rekod": staff aktif, dalam `date_joined..date_left`, bukan Ahad/cuti umum verified, tiada clock-in, tiada cuti Approved, belum ada baris ABSENT; `pending_leave` = ada cuti Pending; sama dengan `src/lib/absence.js`; tiada akses `authenticated`), `attendance_absence_notify` (helper, admin atau cron sahaja).
+RPC admin (security invoker): `mark_attendance_absent(staff, date, reason)` (semak kelayakan, notifikasi Alert), `resolve_attendance_absence(id, 'MC'|'AL'|'UPL'|'present', reason)` (MC/AL/UPL = cipta `leave_requests` Approved 1 hari, reason "Ditetapkan oleh admin: tiada rekod hadir", admin_remark = sebab; notifikasi Announcement; baki AL/MC disemak frontend `checkLeaveFits`), `link_leave_to_absences(leave_request_id)` (cuti Approved meliputi tarikh ABSENT → `leave`; dipanggil frontend selepas lulus/tambah cuti).
+Cron: `attendance-auto-absent` (`0 12 * * 1-6` = 20:00 MYT Isnin–Sabtu) → `mark_unrecorded_absences(date default hari ini MYT)` (security definer, tiada akses app; langkau staff ada cuti Pending dan SEMUA tarikh dalam `payroll_public_holidays` termasuk belum verified; notifikasi Alert source `system`, created_by NULL).
 
 **Job card**
 | Table | Fungsi |
@@ -134,12 +146,14 @@ Edge function payroll: `payroll-gxbank-ingest` (`supabase/functions/payroll-gxba
 ```
 WORKSHOP                              PAYROLL
 attendance      ──(payroll baca)──►  payroll_items.attendance_summary
+attendance_absences ─(payroll AKAN baca, status='absent')─► potongan s18A (PR payroll)
 leave_requests  ──(payroll baca)──►  potongan / UPL
 leave_balances  ──(payroll baca)──►  baki cuti
 profiles  ◄──────────── kedua-dua ────────────►  payroll_employees.staff_id
 
 payroll_employees.date_joined/date_left ◄──(workshop baca & TULIS, page Staff)
 payroll_public_holidays (verified)      ──(workshop baca)──► kira hari AL/MC
+payroll_company.work_end                ──(workshop baca)──► senarai "Tiada rekod" (Attendance)
 ```
 
 **Peraturan:**
@@ -147,6 +161,8 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 - Workshop **tidak** ubah struktur table `payroll_*`. Pengecualian yang wujud sekarang:
   - Frontend (`src/App.jsx`, admin) upsert `payroll_employees` (`staff_id`, `date_joined`, `date_left`).
   - Frontend & fungsi cuti baca `payroll_employees` dan `payroll_public_holidays` (`holiday_date`, `verified`, `name` — nama cuti umum dipapar dalam kalendar cuti Staff detail).
+  - Fungsi ABSENT (`attendance_absence_candidates`, `mark_attendance_absent`, `mark_unrecorded_absences`) baca `payroll_employees.date_joined/date_left` dan `payroll_public_holidays` (`holiday_date`, `verified`).
+  - Page Attendance (admin, `AbsencePanel.jsx`) baca `payroll_company.work_end` (waktu senarai "Tiada rekod" dibuka; fallback 18:00).
   - Migration `20261201080000_public_holidays_staff_read.sql` (repo workshop) tambah policy SELECT authenticated pada `payroll_public_holidays`.
 - Maknanya kebergantungan **dua hala**: rename/padam kolum di atas dalam repo payroll akan rosakkan kiraan cuti workshop.
 
@@ -155,7 +171,7 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 1. Ubah table milik module sendiri → OK dalam repo module tu.
 2. Ubah table **SHARED** (`profiles`, function `is_admin`, dll) → semak kesan pada kedua-dua app dulu, beritahu Paan.
 3. Ubah kolum table workshop yang **dibaca oleh payroll** (attendance, leave_*) → semak kod payroll juga sebelum ubah/rename/padam kolum.
-3a. Ubah kolum `payroll_employees.date_joined/date_left` atau `payroll_public_holidays` dalam repo payroll → semak kod workshop (`src/App.jsx`, `src/lib/leave.js`, fungsi cuti) dulu.
+3a. Ubah kolum `payroll_employees.date_joined/date_left`, `payroll_public_holidays` atau `payroll_company.work_end` dalam repo payroll → semak kod workshop (`src/App.jsx`, `src/lib/leave.js`, `src/components/AbsencePanel.jsx`, fungsi cuti & ABSENT) dulu.
 4. Table baru: ikut prefix — payroll guna `payroll_`; workshop ikut nama domain (`job_`, `leave_`, `attendance_`, `appointment`).
 5. Semua table wajib RLS enabled.
 6. Jangan sesekali tukar sistem kepada 2 database berasingan tanpa perbincangan.
@@ -184,6 +200,8 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/lib/geo.js`, `date.js`, `csv.js` | Jarak GPS, tarikh MYT, eksport CSV |
 | `src/components/Notifications.jsx` | Kad "Notifications" (Today staff; Overview admin bila ada), ikon 🔔 di header (kiraan belum Faham), page Inbox (legend warna, content sahaja, butang Faham) |
 | `src/components/NotificationsAdmin.jsx` | Settings > tab Notifications (admin): cipta notifikasi, senarai dihantar + status setiap penerima, padam untuk seorang / semua (ConfirmDialog) |
+| `src/components/AbsencePanel.jsx` | Page Attendance (Weekly, admin): "Tiada rekod hari ini" (selepas `work_end`; butang MC/AL/UPL/ABSENT; cuti Pending = "Cuti menunggu kelulusan"), senarai ABSENT aktif (tukar ke MC/AL/UPL/Present dengan sebab), amaran "Rujuk aliran AWOL (s15(2))" |
+| `src/lib/absence.js` | Siapa layak masuk senarai tiada rekod, rentetan ABSENT hari kerja (AWOL), waktu tamat kerja — ada test |
 | `src/lib/notifications.js` | Mode & warna, status penerima, pecah aktif/Inbox, validasi draf, pilih penerima — ada test |
 | `src/lib/supabase.js` | Client Supabase (mod demo jika env kosong) |
 | `src/lib/googleCalendar.js` | Panggil edge function `google-calendar-appointments` |
