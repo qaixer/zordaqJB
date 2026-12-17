@@ -11,6 +11,8 @@
 > 16 Dis 2026: MCP server `workshop-mcp` (Claude & ChatGPT, login OAuth 2.1 Supabase, consent `/oauth/consent`) + migration `20261216150000_attendance_source_ai.sql` (`attendance.source` `app`/`ai`, GPS NULL bila `ai`, RPC `attendance_clock_via_ai`). Sudah di live 16 Dis (function `workshop-mcp` deploy, OAuth 2.1 Server aktif, migration dijalankan melalui SQL Editor — tiada dalam sejarah migration). Panduan: `docs/MCP_SETUP.md`.
 > 16 Dis 2026: edge function `pitstop-sync-bot` (bot Telegram "Zordaq_pitstop_bot", berasingan dari bot utama) — `/sync` cetus GitHub Actions repo `qaixer/pitstop-sync` (tarik bayaran + no kereta dari portal Pitstop, CSV dihantar melalui bot ZordaqJB Notification). Tiada table, tiada kesan payroll. Sudah di live 16 Dis (function deploy, secrets diset, webhook Zordaq_pitstop_bot diset, diuji hujung-ke-hujung).
 
+> 17 Dis 2026: notifikasi dalaman admin → staff: table `staff_notifications` + `staff_notification_recipients`, RPC `send_staff_notification`, `acknowledge_staff_notification`, `dismiss_staff_notification` (migration `20261217090000_staff_notifications.sql`, **BELUM di live**). Tiada kesan payroll.
+
 ## 1. Gambaran keseluruhan
 
 | Lapisan | Workshop | Payroll |
@@ -50,6 +52,15 @@ Function/trigger: `prevent_duplicate_attendance`, `attendance_clock_via_ai(p_typ
 (`leave_entitlements`/`statutory_leave_min` baca `payroll_employees.date_joined/date_left` untuk had minimum & prorata. `my_employment_dates()` = security definer, pulangkan `date_joined/date_left` staf yang login sahaja — untuk tab Calendar di My Leave.)
 Cron: `leave-balances-new-year` (31 Dis, 16:05 UTC = 1 Jan 00:05 MYT)
 Storage bucket: `leave-attachments` (private)
+
+**Notifikasi staff** (admin → staff; `source = 'system'` + `created_by` NULL dikhaskan untuk notifikasi automatik, contoh ABSENT)
+| Table | Fungsi |
+|---|---|
+| `staff_notifications` | Satu notifikasi: header (≤120), content (≤2000), mode `alert` (merah) / `announcement` (hijau) / `instructions` (kuning), source `admin`/`system`, created_by (NULL = sistem), created_at |
+| `staff_notification_recipients` | PK (notification_id, staff_id → profiles). `acknowledged_at` = "Faham", `dismissed_at` = "X" (pindah ke Inbox, bukan Faham), `deleted_at`/`deleted_by` = dipadam admin (soft delete). Staff baca baris sendiri yang belum dipadam sahaja; tiada insert/update/delete untuk staff |
+
+RLS: admin penuh (`is_admin()`); staff SELECT baris penerima sendiri (`deleted_at is null`) dan notifikasi berkaitan. Anon di-revoke.
+RPC: `send_staff_notification(header, content, mode, staff_ids[], all_staff)` (security invoker, admin sahaja; notifikasi + penerima dalam satu transaksi; `all_staff` = profile aktif role `staff`, penerima mesti aktif), `acknowledge_staff_notification(id)` & `dismiss_staff_notification(id)` (security definer, baris `auth.uid()` sahaja, set sekali, tiada undo).
 
 **Job card**
 | Table | Fungsi |
@@ -167,6 +178,9 @@ payroll_public_holidays (verified)      ──(workshop baca)──► kira hari
 | `src/components/OAuthConsentPage.jsx` + `src/lib/oauthConsent.js` | Halaman consent `/oauth/consent` (Allow/Deny connector Claude/ChatGPT, guna `supabase.auth.oauth.*`). Staff login dulu, URL kekal — ada test |
 | `src/components/CarModelPicker.jsx`, `ConfirmDialog.jsx` | Dropdown "Model kereta (disahkan)" + tambah model baru; dialog pengesahan dalam app |
 | `src/lib/geo.js`, `date.js`, `csv.js` | Jarak GPS, tarikh MYT, eksport CSV |
+| `src/components/Notifications.jsx` | Kad "Notifications" (Today staff; Overview admin bila ada), ikon 🔔 di header (kiraan belum Faham), page Inbox (legend warna, content sahaja, butang Faham) |
+| `src/components/NotificationsAdmin.jsx` | Settings > tab Notifications (admin): cipta notifikasi, senarai dihantar + status setiap penerima, padam untuk seorang / semua (ConfirmDialog) |
+| `src/lib/notifications.js` | Mode & warna, status penerima, pecah aktif/Inbox, validasi draf, pilih penerima — ada test |
 | `src/lib/supabase.js` | Client Supabase (mod demo jika env kosong) |
 | `src/lib/googleCalendar.js` | Panggil edge function `google-calendar-appointments` |
 | `supabase/migrations/` | Sejarah schema (001–015, kemudian format timestamp) |
