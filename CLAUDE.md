@@ -29,6 +29,7 @@
 - Kerja dari cloud diserahkan sebagai **PR**; Paan pull ke PC. Database live & deploy dibuat oleh Paan dari PC (deploy/push disekat dalam `.claude/settings.json`).
 - Sebelum cadang perubahan database, semak schema **live** dan pemilikan table dalam `SYSTEM_MAP.md` — jangan agak.
 - Perubahan schema → migration baru (format `YYYYMMDDHHMMSS_nama.sql`). Semak migration sedia ada dulu. Semua table baru wajib RLS enabled.
+- **Jangan guna `supabase db push` / `migration up` / `migration repair`.** Rekod migration di live (`supabase_migrations`) tak sepadan dengan nama fail repo (versi live = masa apply, fail lama tiada timestamp, migration 16–17 Dis tiada rekod). Push akan gagal atau (selepas `repair`) cuba jalankan semula migration yang dah ada di live, termasuk `004_sample_data`. Apply migration secara manual satu-satu (SQL Editor / MCP `apply_migration`) selepas Paan setuju.
 - Tambah/ubah table, function atau edge function → kemas kini `SYSTEM_MAP.md` dan ingatkan Paan salin ke repo payroll.
 - Bahasa UI: asalnya ditetapkan Bahasa Melayu, tapi teks skrin sekarang kebanyakannya English. Ikut bahasa skrin sedia ada; tanya Paan sebelum tukar bahasa.
 
