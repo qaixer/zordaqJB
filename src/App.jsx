@@ -20,6 +20,7 @@ import { NotificationBell, NotificationsCard, NotificationsInbox } from './compo
 import { markMyNotification, splitMyNotifications } from './lib/notifications'
 import { isOAuthConsentPath } from './lib/oauthConsent'
 import StaffDetailPanel, { StaffLeaveCalendar } from './components/StaffDetailPanel'
+import AbsencePanel from './components/AbsencePanel'
 import { cleanMileage } from './lib/serviceSchedule'
 import { compressImage, normalizePlateNo } from './lib/jobCards'
 import { canonicalBrand, carModelKey, stripModelFromVariant } from './lib/carModels'
@@ -400,7 +401,7 @@ function attendanceSummary(records, date) {
   return { totalHours, openIn, lastIn, lastOut, ongoing, hasIn: records.some((item) => item.type === 'in') }
 }
 
-function AttendancePage({ users, attendance, leaves, onSave, onDelete }) {
+function AttendancePage({ users, attendance, leaves, balances, employment, holidays, onSave, onDelete, onAddLeave, onLeavesChanged }) {
   const [range, setRange] = useState('weekly')
   const [selectedDate, setSelectedDate] = useState(todayLocal())
   const [selectedMonth, setSelectedMonth] = useState(todayLocal().slice(0, 7))
@@ -464,6 +465,8 @@ function AttendancePage({ users, attendance, leaves, onSave, onDelete }) {
     </Card>
 
     {range !== 'monthly' && <Card><div className="mb-4 flex items-center justify-between gap-3"><div><h3 className="font-bold text-white">{attendanceDateLabel(selectedDate, { weekday: 'long', day: 'numeric', month: 'long' })}</h3><p className="mt-1 text-xs text-slate-500">{activeStaff.length} staff · attendance status for the selected day</p></div><CalendarDays className="text-electric" size={20} /></div><div className="divide-y divide-white/10">{activeStaff.map((person) => { const records = recordsForStaffDay(attendance, person.id, selectedDate); const summary = attendanceSummary(records, selectedDate); const approvedLeave = leaves.find((item) => item.staff_id === person.id && item.status === 'Approved' && item.start_date <= selectedDate && item.end_date >= selectedDate); const onLeave = Boolean(approvedLeave); const status = onLeave ? leaveTypeLabel(approvedLeave.type) : summary.hasIn ? summary.ongoing ? `${attendanceTimeValue(summary.lastIn.timestamp)} · Ongoing` : `${attendanceTimeValue(summary.lastIn.timestamp)}${summary.lastOut ? ` — ${attendanceTimeValue(summary.lastOut.timestamp)}` : ' · No clock out'}` : 'Did not clock in'; const duration = onLeave ? '' : summary.totalHours ? attendanceDuration(summary.totalHours) : ''; return <div key={person.id} className="flex items-center gap-3 py-4 sm:gap-4"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-electric/15 text-base font-black text-electric">{person.nickname?.slice(0, 1).toUpperCase()}</div><div className="min-w-0 flex-1"><div className="truncate text-base font-semibold text-white sm:text-lg">{person.full_name}</div><div className={`mt-1 text-sm ${onLeave ? 'text-electric' : summary.hasIn ? 'text-slate-400' : 'text-slate-500'}`}>{status}</div></div><div className="flex items-center gap-2 sm:gap-4">{duration && <div className="text-right text-sm font-bold text-white sm:text-lg">{duration}</div>}{records.length > 0 && <button className="rounded-xl p-2 text-slate-500 hover:bg-white/5 hover:text-white" onClick={() => openEditor(records[records.length - 1])} title="Edit latest attendance record"><Pencil size={15} /></button>}<ChevronRight className="text-slate-600" size={20} /></div></div> })}{!activeStaff.length && <Empty title="No staff found" text="Try another name." />}{activeStaff.length === 0 && !staff.length && <Empty title="No staff yet" text="Staff accounts will appear here." />}</div></Card>}
+
+    {range !== 'monthly' && <AbsencePanel users={users} attendance={attendance} leaves={leaves} balances={balances} employment={employment} holidays={holidays} selectedDate={selectedDate} onAddLeave={onAddLeave} onLeavesChanged={onLeavesChanged} />}
 
     {range === 'monthly' && <Card>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-bold text-white">Monthly attendance</h3><p className="mt-1 text-xs text-slate-500">Staff names are shown only when the selected date has an attendance or approved leave status.</p></div><div className="flex flex-wrap gap-2 text-[11px] font-bold"><span className="rounded-full bg-emerald-300 px-2.5 py-1 text-emerald-950">Hadir</span><span className="rounded-full bg-slate-300 px-2.5 py-1 text-slate-800">Tidak hadir</span><span className="rounded-full bg-rose-300 px-2.5 py-1 text-rose-950">MC / AL / UPL</span></div></div>
@@ -927,6 +930,7 @@ function App() {
       const { data, error } = await supabase.from('leave_requests').insert({ staff_id: item.staff_id, type: item.type, start_date: item.start_date, end_date: item.end_date, reason: item.reason, status: item.status, admin_remark: item.remark || null, decided_by: item.status === 'Pending' ? null : user.id, decided_at: item.status === 'Pending' ? null : nowIso() }).select().single()
       if (error) return { error: error.message }
       item.id = data.id
+      if (item.status === 'Approved') await linkLeaveToAbsences(item.id)
     }
     setLeaves((prev) => [item, ...prev]); setNotice({ type: 'success', message: `Leave record added for ${target.nickname}.` }); return {}
   }
@@ -940,7 +944,26 @@ function App() {
     setLeaves((prev) => prev.filter((item) => item.id !== id))
     setNotice({ type: 'success', message: 'Leave application cancelled.' })
   }
-  async function decideLeave(id, status, remark) { if (isSupabaseConfigured) await supabase.from('leave_requests').update({ status, admin_remark: remark || null, decided_by: user.id, decided_at: nowIso() }).eq('id', id); setLeaves((prev) => prev.map((item) => item.id === id ? { ...item, status, remark } : item)) }
+  async function decideLeave(id, status, remark) {
+    if (isSupabaseConfigured) {
+      const { error } = await supabase.from('leave_requests').update({ status, admin_remark: remark || null, decided_by: user.id, decided_at: nowIso() }).eq('id', id)
+      if (error) { setNotice({ type: 'error', message: error.message }); return }
+      if (status === 'Approved') await linkLeaveToAbsences(id)
+    }
+    setLeaves((prev) => prev.map((item) => item.id === id ? { ...item, status, remark } : item))
+  }
+  // Approved leave covering an ABSENT day (e.g. MC sent within 48 hours, s60F) turns that ABSENT into leave.
+  async function linkLeaveToAbsences(leaveId) {
+    const { data, error } = await supabase.rpc('link_leave_to_absences', { p_leave_request_id: leaveId })
+    if (error) setNotice({ type: 'error', message: `Leave saved, but ABSENT records were not updated: ${error.message}` })
+    else if (data > 0) setNotice({ type: 'success', message: `Leave saved. ${data} ABSENT record${data === 1 ? '' : 's'} changed to leave.` })
+  }
+  async function reloadLeaves() {
+    if (!isSupabaseConfigured) return
+    const { data, error } = await supabase.from('leave_requests').select('*').order('created_at', { ascending: false })
+    if (error) { setNotice({ type: 'error', message: error.message }); return }
+    setLeaves(data.map((item) => ({ ...item, attachment_name: item.attachment_path, remark: item.admin_remark })))
+  }
   async function deleteRejectedLeaves() {
     if (user.role !== 'admin') return
     const count = leaves.filter((item) => item.status === 'Rejected').length
@@ -1325,7 +1348,7 @@ function App() {
   if (active === 'leave') page = <LeavePage user={user} leaves={leaves} balances={effectiveBalances} holidays={holidays} attendance={attendance} employment={employment[user.id]} onSubmit={submitLeave} onCancel={cancelLeave} />
   if (active === 'overview') page = <div className="grid gap-5">{notificationsCard}<AdminOverview users={users} attendance={attendance} leaves={leaves} appointments={appointments} setActive={setActive} /></div>
   if (active === 'people') page = <PeoplePage users={users} leaves={leaves} balances={effectiveBalances} attendance={attendance} minimums={minimums} employment={employment} holidays={holidays} onToggle={toggleUser} onBalanceSave={saveBalance} onEdit={editUser} onInvite={inviteStaff} />
-  if (active === 'attendance') page = <AttendancePage users={users} attendance={attendance} leaves={leaves} onSave={saveAttendance} onDelete={deleteAttendance} />
+  if (active === 'attendance') page = <AttendancePage users={users} attendance={attendance} leaves={leaves} balances={effectiveBalances} employment={employment} holidays={holidays} onSave={saveAttendance} onDelete={deleteAttendance} onAddLeave={addLeaveForStaff} onLeavesChanged={reloadLeaves} />
   if (active === 'leave-admin') page = <LeaveAdminPage users={users} leaves={leaves} balances={effectiveBalances} onDecision={decideLeave} onAdd={addLeaveForStaff} />
   if (active === 'settings') page = <SettingsPage user={user} users={users} onNotificationsChanged={refreshMyNotifications} settings={settings} onSave={saveSettings} rejectedLeaveCount={leaves.filter((item) => item.status === 'Rejected').length} onDeleteRejectedLeaves={deleteRejectedLeaves} />
   if (active === 'account') page = <AccountPage user={user} onChangePassword={changeOwnPassword} />
