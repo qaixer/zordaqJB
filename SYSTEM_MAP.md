@@ -13,7 +13,7 @@
 
 > 16 Dis 2026 (payroll): table `payroll_meal_ledger` + edge function `payroll-gxbank-ingest` (rekod duit makan GXBank dari Gmail). Tiada kesan workshop.
 > 17 Dis 2026: notifikasi dalaman admin → staff: table `staff_notifications` + `staff_notification_recipients`, RPC `send_staff_notification`, `acknowledge_staff_notification`, `dismiss_staff_notification` (migration `20261217090000_staff_notifications.sql`, sudah di live 17 Dis). Tiada kesan payroll.
-> 17 Dis 2026: status ABSENT (tidak hadir tanpa kebenaran): table `attendance_absences` + `attendance_absence_audit`, RPC `mark_attendance_absent`, `resolve_attendance_absence`, `link_leave_to_absences`, cron `attendance-auto-absent` → `mark_unrecorded_absences()` (migration `20261217120000_attendance_absences.sql` + `20261217120100_attendance_auto_absent_cron.sql`, **BELUM di live**). **Payroll belum potong ABSENT** sehingga PR payroll baca table ini.
+> 17 Dis 2026: status ABSENT (tidak hadir tanpa kebenaran): table `attendance_absences` + `attendance_absence_audit`, RPC `mark_attendance_absent`, `resolve_attendance_absence`, `link_leave_to_absences`, cron `attendance-auto-absent` → `mark_unrecorded_absences()` (migration `20261217120000_attendance_absences.sql`, **BELUM di live**; cron dalam `supabase/manual/attendance_auto_absent_cron.sql`, jalankan sendiri SELEPAS PR payroll). **Payroll belum potong ABSENT** sehingga PR payroll baca table ini.
 
 ## 1. Gambaran keseluruhan
 
@@ -73,7 +73,7 @@ RPC: `send_staff_notification(header, content, mode, staff_ids[], all_staff)` (s
 RLS: admin select/insert/update (tiada delete); staff SELECT baris sendiri. Anon di-revoke.
 Function/trigger: `attendance_absences_guard` (BEFORE UPDATE: kolum kunci tak boleh ubah, stamp `updated_*`), `attendance_absences_audit` (AFTER, tulis audit), `attendance_absence_candidates(date)` (siapa layak "Tiada rekod": staff aktif, dalam `date_joined..date_left`, bukan Ahad/cuti umum verified, tiada clock-in, tiada cuti Approved, belum ada baris ABSENT; `pending_leave` = ada cuti Pending; sama dengan `src/lib/absence.js`; tiada akses `authenticated`), `attendance_absence_notify` (helper, admin atau cron sahaja).
 RPC admin (security invoker): `mark_attendance_absent(staff, date, reason)` (semak kelayakan, notifikasi Alert), `resolve_attendance_absence(id, 'MC'|'AL'|'UPL'|'present', reason)` (MC/AL/UPL = cipta `leave_requests` Approved 1 hari, reason "Ditetapkan oleh admin: tiada rekod hadir", admin_remark = sebab; notifikasi Announcement; baki AL/MC disemak frontend `checkLeaveFits`), `link_leave_to_absences(leave_request_id)` (cuti Approved meliputi tarikh ABSENT → `leave`; dipanggil frontend selepas lulus/tambah cuti).
-Cron: `attendance-auto-absent` (`0 12 * * 1-6` = 20:00 MYT Isnin–Sabtu) → `mark_unrecorded_absences(date default hari ini MYT)` (security definer, tiada akses app; langkau staff ada cuti Pending dan SEMUA tarikh dalam `payroll_public_holidays` termasuk belum verified; notifikasi Alert source `system`, created_by NULL).
+Cron (fail `supabase/manual/attendance_auto_absent_cron.sql`, di luar migrations supaya `db push` tak aktifkannya): `attendance-auto-absent` (`0 12 * * 1-6` = 20:00 MYT Isnin–Sabtu) → `mark_unrecorded_absences(date default hari ini MYT)` (security definer, tiada akses app; langkau staff ada cuti Pending dan SEMUA tarikh dalam `payroll_public_holidays` termasuk belum verified; notifikasi Alert source `system`, created_by NULL).
 
 **Job card**
 | Table | Fungsi |

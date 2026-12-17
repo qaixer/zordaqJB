@@ -29,7 +29,7 @@ function rpcError(error) {
   return error?.message || 'Request failed.'
 }
 
-export default function AbsencePanel({ users, attendance, leaves, balances, employment, holidays, selectedDate, onAddLeave, onLeavesChanged }) {
+export default function AbsencePanel({ users, leaves, balances, employment, holidays, selectedDate, onAddLeave, onLeavesChanged }) {
   const [absences, setAbsences] = useState([])
   const [workEnd, setWorkEnd] = useState(DEFAULT_WORK_END)
   const [nowTime, setNowTime] = useState(malaysiaTimeNow)
@@ -38,6 +38,7 @@ export default function AbsencePanel({ users, attendance, leaves, balances, empl
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const [day, setDay] = useState(null) // { date, attendance, absences, leaves } untuk selectedDate
   const holidaySet = useMemo(() => new Set((holidays || []).map((row) => row.holiday_date)), [holidays])
   const nameOf = (id) => users.find((person) => person.id === id)?.nickname || 'Unknown staff'
 
@@ -56,6 +57,24 @@ export default function AbsencePanel({ users, attendance, leaves, balances, empl
     supabase.from('payroll_company').select('work_end').limit(1).maybeSingle().then(({ data }) => setWorkEnd(parseWorkEnd(data?.work_end)))
   }, [])
   useEffect(() => { loadAbsences() }, [loadAbsences, leaves])
+
+  // Data segar untuk tarikh dipilih: state `attendance` App dimuat sekali (tiada realtime, had 1,000 baris)
+  // dan `absences` hanya 120 hari, jadi senarai "Tiada rekod" guna query khusus untuk hari itu.
+  const loadDay = useCallback(async (date) => {
+    if (!isSupabaseConfigured) return null
+    const from = new Date(`${date}T00:00:00+08:00`).toISOString()
+    const to = new Date(`${shiftDate(date, 1)}T00:00:00+08:00`).toISOString()
+    const [att, abs, lv] = await Promise.all([
+      supabase.from('attendance').select('staff_id, type, timestamp').eq('type', 'in').gte('timestamp', from).lt('timestamp', to),
+      supabase.from('attendance_absences').select('staff_id, absence_date, status').eq('absence_date', date),
+      supabase.from('leave_requests').select('id, staff_id, type, status, start_date, end_date').in('status', ['Pending', 'Approved']).lte('start_date', date).gte('end_date', date),
+    ])
+    const err = att.error || abs.error || lv.error
+    if (err) { setLoadError(err.message); return null }
+    const next = { date, attendance: att.data || [], absences: abs.data || [], leaves: lv.data || [] }
+    setDay(next)
+    return next
+  }, [])
   useEffect(() => {
     const timer = window.setInterval(() => setNowTime(malaysiaTimeNow()), 60000)
     return () => window.clearInterval(timer)
@@ -63,7 +82,10 @@ export default function AbsencePanel({ users, attendance, leaves, balances, empl
 
   const today = todayLocal()
   const open = listIsOpen(selectedDate, today, nowTime, workEnd)
-  const list = open ? noRecordList({ users, date: selectedDate, attendance, leaves, absences, employment, holidays: holidaySet }) : []
+  useEffect(() => { if (open) loadDay(selectedDate) }, [open, selectedDate, leaves, absences, loadDay])
+  const dayReady = day?.date === selectedDate
+  const listFor = (data) => noRecordList({ users, date: selectedDate, attendance: data.attendance, leaves: data.leaves, absences: data.absences, employment, holidays: holidaySet })
+  const list = open && dayReady ? listFor(day) : []
   const active = absences.filter((row) => row.status === 'absent')
   const streaks = awolStreaks(absences, holidaySet)
 
@@ -84,6 +106,15 @@ export default function AbsencePanel({ users, attendance, leaves, balances, empl
     }
     setBusy(true); setError('')
     let failure = ''
+    if (kind !== 'resolve') {
+      // Semak semula dengan data terkini: staff mungkin dah clock-in atau dah diputuskan sejak page dibuka.
+      const fresh = await loadDay(date)
+      if (!fresh || !listFor(fresh).some((row) => row.person.id === person.id && !row.pendingLeave)) {
+        setBusy(false)
+        setError('This staff member now has a clock-in, leave or decision for this day. Nothing was saved.')
+        return
+      }
+    }
     if (kind === 'leave') {
       const result = await onAddLeave({ staff_id: person.id, type, start_date: date, end_date: date, reason: LEAVE_REASON, status: 'Approved', remark: note })
       failure = result?.error || ''
@@ -99,6 +130,7 @@ export default function AbsencePanel({ users, attendance, leaves, balances, empl
     if (failure) { setError(failure); return }
     setDialog(null)
     loadAbsences()
+    loadDay(selectedDate)
   }
 
   if (!isSupabaseConfigured) return null
@@ -113,7 +145,8 @@ export default function AbsencePanel({ users, attendance, leaves, balances, empl
       </div>
       {loadError && <div className="mb-3 rounded-2xl bg-red-400/10 p-3 text-sm text-red-100">{loadError}</div>}
       {!open && <div className="rounded-2xl bg-white/[.03] p-4 text-sm text-slate-400">{selectedDate > today ? 'Future date.' : `The list opens after work ends (${workEnd}).`}</div>}
-      {open && !list.length && <div className="rounded-2xl bg-white/[.03] p-4 text-sm text-slate-400">Everyone has a clock-in, leave or a decision for this day (or it is a rest day / public holiday).</div>}
+      {open && !dayReady && <div className="rounded-2xl bg-white/[.03] p-4 text-sm text-slate-400">Loading…</div>}
+      {open && dayReady && !list.length && <div className="rounded-2xl bg-white/[.03] p-4 text-sm text-slate-400">Everyone has a clock-in, leave or a decision for this day (or it is a rest day / public holiday).</div>}
       {open && list.length > 0 && <div className="divide-y divide-white/10">{list.map(({ person, pendingLeave }) => <div key={person.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
         <div className="min-w-0"><div className="font-bold text-white">{person.nickname}</div><div className="text-xs text-slate-500">{person.full_name}</div></div>
         {pendingLeave
