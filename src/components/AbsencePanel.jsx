@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, UserX } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import { formatDate, todayLocal } from '../lib/date'
@@ -29,7 +29,7 @@ function rpcError(error) {
   return error?.message || 'Request failed.'
 }
 
-export default function AbsencePanel({ users, leaves, balances, employment, holidays, selectedDate, onAddLeave, onLeavesChanged }) {
+export default function AbsencePanel({ users, attendance, leaves, balances, employment, holidays, selectedDate, onAddLeave, onLeavesChanged }) {
   const [absences, setAbsences] = useState([])
   const [workEnd, setWorkEnd] = useState(DEFAULT_WORK_END)
   const [nowTime, setNowTime] = useState(malaysiaTimeNow)
@@ -39,6 +39,8 @@ export default function AbsencePanel({ users, leaves, balances, employment, holi
   const [busy, setBusy] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [day, setDay] = useState(null) // { date, attendance, absences, leaves } untuk selectedDate
+  const wantedDate = useRef(selectedDate)
+  wantedDate.current = selectedDate
   const holidaySet = useMemo(() => new Set((holidays || []).map((row) => row.holiday_date)), [holidays])
   const nameOf = (id) => users.find((person) => person.id === id)?.nickname || 'Unknown staff'
 
@@ -72,7 +74,7 @@ export default function AbsencePanel({ users, leaves, balances, employment, holi
     const err = att.error || abs.error || lv.error
     if (err) { setLoadError(err.message); return null }
     const next = { date, attendance: att.data || [], absences: abs.data || [], leaves: lv.data || [] }
-    setDay(next)
+    if (date === wantedDate.current) setDay(next) // abaikan jawapan lewat untuk tarikh lain
     return next
   }, [])
   useEffect(() => {
@@ -82,7 +84,8 @@ export default function AbsencePanel({ users, leaves, balances, employment, holi
 
   const today = todayLocal()
   const open = listIsOpen(selectedDate, today, nowTime, workEnd)
-  useEffect(() => { if (open) loadDay(selectedDate) }, [open, selectedDate, leaves, absences, loadDay])
+  // `attendance` (App) hanya isyarat: admin tambah/ubah/padam clock dari editor → muat semula hari ini.
+  useEffect(() => { if (open) loadDay(selectedDate) }, [open, selectedDate, leaves, absences, attendance, loadDay])
   const dayReady = day?.date === selectedDate
   const listFor = (data) => noRecordList({ users, date: selectedDate, attendance: data.attendance, leaves: data.leaves, absences: data.absences, employment, holidays: holidaySet })
   const list = open && dayReady ? listFor(day) : []
