@@ -22,10 +22,12 @@ export default function LeaveEditDialog({ leave, person, leaves, balances, onClo
   const set = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }))
   const others = leaves.filter((item) => item.id !== leave.id)
   const validDates = form.start_date && form.end_date && form.end_date >= form.start_date
-  const fitError = validDates && form.type !== 'UPL' ? checkLeaveFits(others, balances, leave.staff_id, form.type, form.start_date, form.end_date) : ''
+  const leaveChanged = form.type !== leave.type || form.start_date !== leave.start_date || form.end_date !== leave.end_date
+  // Balance only matters when type or dates change (remark/certificate-only edits are always allowed).
+  const fitError = validDates && leaveChanged && form.type !== 'UPL' ? checkLeaveFits(others, balances, leave.staff_id, form.type, form.start_date, form.end_date) : ''
   const days = validDates ? leaveDays(form.start_date, form.end_date, form.type) : 0
   const skipped = validDates ? dateDays(form.start_date, form.end_date) - days : 0
-  const changed = form.type !== leave.type || form.start_date !== leave.start_date || form.end_date !== leave.end_date || form.remark.trim() !== (leave.remark || '').trim() || Boolean(form.file)
+  const changed = leaveChanged || form.remark.trim() !== (leave.remark || '').trim() || Boolean(form.file)
 
   async function submit(event) {
     event.preventDefault()

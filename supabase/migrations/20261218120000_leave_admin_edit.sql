@@ -69,6 +69,7 @@ declare
   v_remark text := nullif(trim(coalesce(p_admin_remark, '')), '');
   v_row record;
   v_day date;
+  v_now_myt timestamp := now() at time zone 'Asia/Kuala_Lumpur';
   v_today date := (now() at time zone 'Asia/Kuala_Lumpur')::date;
 begin
   if not public.is_admin() then
@@ -132,10 +133,14 @@ begin
   -- Hari lepas yang dibuang dari cuti dan tiada rekod: ABSENT baru (peraturan sama dengan cron).
   for v_day in
     select d::date from generate_series(v_old.start_date, v_old.end_date, interval '1 day') d
-     where (d::date < v_new.start_date or d::date > v_new.end_date) and d::date < v_today
+     where (d::date < v_new.start_date or d::date > v_new.end_date)
+       -- Hari ini hanya selepas 20:00 MYT (cron auto-ABSENT dah lalu dan melangkau hari bercuti).
+       and (d::date < v_today or (d::date = v_today and v_now_myt::time >= time '20:00'))
   loop
+    -- Sama seperti cron: semua baris cuti umum dilangkau, termasuk yang belum verified.
     if exists (select 1 from public.attendance_absence_candidates(v_day) c
-                where c.staff_id = v_new.staff_id and not c.pending_leave) then
+                where c.staff_id = v_new.staff_id and not c.pending_leave)
+       and not exists (select 1 from public.payroll_public_holidays h where h.holiday_date = v_day) then
       insert into public.attendance_absences (staff_id, absence_date, status, source, set_by, reason)
       values (v_new.staff_id, v_day, 'absent', 'admin', auth.uid(),
               left(format('Cuti %s diubah, tarikh ini tiada lagi dalam cuti dan tiada clock-in: %s', v_new.type, v_reason), 500))

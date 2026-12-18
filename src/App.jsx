@@ -969,7 +969,8 @@ function App() {
     if (!reason) return { error: 'Enter the reason for this change.' }
     const others = leaves.filter((item) => item.id !== original.id)
     if (hasActiveLeaveOverlap(others, original.staff_id, form.start_date, form.end_date)) return { error: 'This staff member already has a pending or approved leave covering one or more of these dates.' }
-    const fitError = form.type === 'UPL' ? '' : checkLeaveFits(others, effectiveBalances, original.staff_id, form.type, form.start_date, form.end_date)
+    const leaveChanged = form.type !== original.type || form.start_date !== original.start_date || form.end_date !== original.end_date
+    const fitError = form.type === 'UPL' || !leaveChanged ? '' : checkLeaveFits(others, effectiveBalances, original.staff_id, form.type, form.start_date, form.end_date)
     if (fitError) return { error: fitError }
     if (isSupabaseConfigured) {
       let attachmentPath = null
@@ -986,7 +987,12 @@ function App() {
       })
       if (error) {
         if (attachmentPath) await supabase.storage.from('leave-attachments').remove([attachmentPath])
-        if (String(error.message).includes('LEAVE_CHANGED')) await reloadLeaves()
+        if (String(error.message).includes('LEAVE_CHANGED')) {
+          // The dialog holds the old values; close it so the admin reopens it with the current leave.
+          await reloadLeaves(); setLeaveEdit(null)
+          setNotice({ type: 'error', message: 'This leave was changed by someone else. It has been reloaded; open Edit again.' })
+          return {}
+        }
         return { error: String(error.message).replace(/^LEAVE_CHANGED: /, '') }
       }
       const row = Array.isArray(data) ? data[0] : data
