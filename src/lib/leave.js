@@ -137,3 +137,23 @@ export function checkLeaveFits(leaves, balances, staffId, type, start, end) {
   }
   return ''
 }
+
+/**
+ * Balance check for an admin edit of an existing leave. Blocks only when the edit uses MORE days of a
+ * type in a year than the original leave did, so a staff member who is already over the limit (for
+ * example pro-rated AL after leaving) can still have dates corrected or shortened.
+ */
+export function checkLeaveEditFits(leaves, balances, original, type, start, end) {
+  if (type === 'UPL') return ''
+  const others = leaves.filter((item) => item.id !== original.id)
+  const byYear = leaveDaysByYear(start, end, type)
+  if (start && end && end >= start && !Object.keys(byYear).length) return `These dates are all Sundays or public holidays, so no ${type} is needed.`
+  const before = original.type === type && original.status === 'Approved' ? leaveDaysByYear(original.start_date, original.end_date, type) : {}
+  for (const [year, days] of Object.entries(byYear)) {
+    if (days <= (before[year] || 0)) continue
+    const balance = getBalance(others, original.staff_id, type, balances, Number(year))
+    if (balance.missing) return `${type} ${year} balance has not been set up yet. Ask the admin to open the Staff page, then try again.`
+    if (days > balance.available) return `This change uses ${days} ${type} day${days === 1 ? '' : 's'} in ${year}, but only ${balance.available} ${balance.available === 1 ? 'is' : 'are'} left.`
+  }
+  return ''
+}

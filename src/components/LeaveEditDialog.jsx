@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Paperclip, X } from 'lucide-react'
 import { formatDate } from '../lib/date'
-import { checkLeaveFits, dateDays, leaveDays } from '../lib/leave'
+import { checkLeaveEditFits, dateDays, leaveDays } from '../lib/leave'
 
 const inputClass = 'min-h-11 w-full rounded-2xl border border-white/10 bg-ink/60 px-3.5 text-sm text-white outline-none transition placeholder:text-slate-500 focus:border-electric/70 focus:ring-2 focus:ring-electric/20'
 const TYPES = [['MC', 'MC · Medical leave'], ['AL', 'AL · Annual leave'], ['UPL', 'UPL · Unpaid leave']]
@@ -20,11 +20,10 @@ export default function LeaveEditDialog({ leave, person, leaves, balances, onClo
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const set = (key) => (event) => setForm((prev) => ({ ...prev, [key]: event.target.value }))
-  const others = leaves.filter((item) => item.id !== leave.id)
   const validDates = form.start_date && form.end_date && form.end_date >= form.start_date
   const leaveChanged = form.type !== leave.type || form.start_date !== leave.start_date || form.end_date !== leave.end_date
-  // Balance only matters when type or dates change (remark/certificate-only edits are always allowed).
-  const fitError = validDates && leaveChanged && form.type !== 'UPL' ? checkLeaveFits(others, balances, leave.staff_id, form.type, form.start_date, form.end_date) : ''
+  // Balance only matters when type or dates change, and only blocks edits that use more days.
+  const fitError = validDates && leaveChanged ? checkLeaveEditFits(leaves, balances, leave, form.type, form.start_date, form.end_date) : ''
   const days = validDates ? leaveDays(form.start_date, form.end_date, form.type) : 0
   const skipped = validDates ? dateDays(form.start_date, form.end_date) - days : 0
   const changed = leaveChanged || form.remark.trim() !== (leave.remark || '').trim() || Boolean(form.file)

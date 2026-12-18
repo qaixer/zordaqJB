@@ -25,7 +25,7 @@ import AbsencePanel from './components/AbsencePanel'
 import { cleanMileage } from './lib/serviceSchedule'
 import { compressImage, normalizePlateNo } from './lib/jobCards'
 import { canonicalBrand, carModelKey, stripModelFromVariant } from './lib/carModels'
-import { checkLeaveFits, dateDays, getBalance, leaveDays, leaveDaysByYear, setPublicHolidays } from './lib/leave'
+import { checkLeaveEditFits, checkLeaveFits, dateDays, getBalance, leaveDays, leaveDaysByYear, setPublicHolidays } from './lib/leave'
 
 const defaultSettings = { workshop_lat: 1.4927, workshop_lng: 103.7414, radius_m: 100 }
 const STAFF_LEAVE_TYPES = ['MC', 'AL']
@@ -970,7 +970,7 @@ function App() {
     const others = leaves.filter((item) => item.id !== original.id)
     if (hasActiveLeaveOverlap(others, original.staff_id, form.start_date, form.end_date)) return { error: 'This staff member already has a pending or approved leave covering one or more of these dates.' }
     const leaveChanged = form.type !== original.type || form.start_date !== original.start_date || form.end_date !== original.end_date
-    const fitError = form.type === 'UPL' || !leaveChanged ? '' : checkLeaveFits(others, effectiveBalances, original.staff_id, form.type, form.start_date, form.end_date)
+    const fitError = leaveChanged ? checkLeaveEditFits(leaves, effectiveBalances, original, form.type, form.start_date, form.end_date) : ''
     if (fitError) return { error: fitError }
     if (isSupabaseConfigured) {
       let attachmentPath = null
@@ -988,10 +988,12 @@ function App() {
       if (error) {
         if (attachmentPath) await supabase.storage.from('leave-attachments').remove([attachmentPath])
         if (String(error.message).includes('LEAVE_CHANGED')) {
-          // The dialog holds the old values; close it so the admin reopens it with the current leave.
-          await reloadLeaves(); setLeaveEdit(null)
-          setNotice({ type: 'error', message: 'This leave was changed by someone else. It has been reloaded; open Edit again.' })
-          return {}
+          // Reload and give the dialog the current leave, so the next Save compares against fresh values.
+          const fresh = (await reloadLeaves())?.find((item) => item.id === original.id)
+          if (fresh && fresh.status === 'Approved') setLeaveEdit(fresh)
+          return { error: fresh && fresh.status === 'Approved'
+            ? `This leave was changed by someone else. It now reads ${fresh.type} ${fresh.start_date} to ${fresh.end_date}. Check your changes and save again.`
+            : 'This leave was changed or removed by someone else. Close this window and reload.' }
         }
         return { error: String(error.message).replace(/^LEAVE_CHANGED: /, '') }
       }
@@ -1007,16 +1009,19 @@ function App() {
   async function openLeaveAttachment(path) {
     if (!isSupabaseConfigured || !path) return
     const tab = window.open('', '_blank')
+    if (tab) tab.opener = null // the file is staff-uploaded; it must not control this tab
     const { data, error } = await supabase.storage.from('leave-attachments').createSignedUrl(path, 300)
-    if (error || !data?.signedUrl) { tab?.close(); setNotice({ type: 'error', message: error?.message || 'Could not open the attachment.' }); return }
+    if (error || !data?.signedUrl) { tab?.close(); window.alert(error?.message || 'Could not open the attachment.'); return }
     if (tab) tab.location.href = data.signedUrl
-    else window.location.href = data.signedUrl
+    else window.alert('Allow pop-ups for this site to view the attachment.')
   }
   async function reloadLeaves() {
     if (!isSupabaseConfigured) return
     const { data, error } = await supabase.from('leave_requests').select('*').order('created_at', { ascending: false })
     if (error) { setNotice({ type: 'error', message: error.message }); return }
-    setLeaves(data.map((item) => ({ ...item, attachment_name: item.attachment_path, remark: item.admin_remark })))
+    const mapped = data.map((item) => ({ ...item, attachment_name: item.attachment_path, remark: item.admin_remark }))
+    setLeaves(mapped)
+    return mapped
   }
   async function deleteRejectedLeaves() {
     if (user.role !== 'admin') return

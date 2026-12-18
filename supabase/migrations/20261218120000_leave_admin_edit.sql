@@ -110,10 +110,26 @@ begin
     raise exception 'Nothing was changed' using errcode = '22023';
   end if;
 
+  -- Hari baru dalam cuti tidak boleh ada clock-in (staff memang bekerja hari itu).
+  if exists (select 1 from public.attendance a
+              where a.staff_id = v_new.staff_id and a.type = 'in'
+                and (a.timestamp at time zone 'Asia/Kuala_Lumpur')::date between v_new.start_date and v_new.end_date
+                and not ((a.timestamp at time zone 'Asia/Kuala_Lumpur')::date between v_old.start_date and v_old.end_date)) then
+    raise exception 'Staff has a clock-in on one of the new leave dates' using errcode = '22023';
+  end if;
+
   insert into public.leave_request_audit (leave_request_id, staff_id, old_row, new_row, changed_by, reason)
   values (v_new.id, v_new.staff_id, to_jsonb(v_old), to_jsonb(v_new), auth.uid(), v_reason);
 
-  -- ABSENT yang dipaut ke cuti ini tetapi kini di luar julat: kembali 'absent'.
+  -- ABSENT yang dipaut ke cuti ini tetapi kini di luar julat: 'present' jika ada clock-in, jika tidak 'absent'.
+  update public.attendance_absences x
+     set status = 'present', leave_request_id = null,
+         reason = left(format('Cuti %s diubah, tarikh ini ada clock-in: %s', v_new.type, v_reason), 500)
+   where x.leave_request_id = v_new.id
+     and (x.absence_date < v_new.start_date or x.absence_date > v_new.end_date)
+     and exists (select 1 from public.attendance a
+                  where a.staff_id = x.staff_id and a.type = 'in'
+                    and (a.timestamp at time zone 'Asia/Kuala_Lumpur')::date = x.absence_date);
   for v_row in
     update public.attendance_absences
        set status = 'absent', leave_request_id = null,
