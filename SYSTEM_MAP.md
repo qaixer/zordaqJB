@@ -54,7 +54,9 @@ Edge function shared: `invite-staff`, `admin-update-password`
 |---|---|
 | `leave_balances` | Had cuti setahun per staff per jenis (`MC`/`AL`/`UPL`), `limit_days`, `opening_used` |
 | `leave_requests` | Permohonan cuti, status `Pending`/`Approved`/`Rejected`, lampiran |
+| `leave_request_audit` | Log edit cuti Approved oleh admin (old_row/new_row jsonb, changed_by, reason wajib). Ditulis oleh RPC `admin_update_leave` sahaja; admin baca. Migration `20261218120000_leave_admin_edit.sql` (belum di live) |
 
+RPC `admin_update_leave(id, expected type/start/end, type, start, end, admin_remark, attachment_path, reason)` (security definer + semak `is_admin()`): edit cuti Approved, tulis `leave_request_audit`, ABSENT yang dipaut tapi kini luar julat kembali `absent`, hari lepas yang dibuang dari cuti tanpa rekod (ikut `attendance_absence_candidates`) jadi ABSENT baru + notifikasi, ABSENT dalam julat baru jadi `leave` (`link_leave_to_absences`).
 Function/trigger: `prevent_duplicate_attendance`, `attendance_clock_via_ai(p_type)` (security definer, MCP sahaja), `prevent_overlapping_leave_requests`, `ensure_leave_balances`, `leave_entitlements`, `leave_minimums`, `statutory_leave_min`, `enforce_statutory_leave_min`, `my_employment_dates`, `touch_settings_updated_at`
 (`leave_entitlements`/`statutory_leave_min` baca `payroll_employees.date_joined/date_left` untuk had minimum & prorata. `my_employment_dates()` = security definer, pulangkan `date_joined/date_left` staf yang login sahaja — untuk tab Calendar di My Leave.)
 Cron: `leave-balances-new-year` (31 Dis, 16:05 UTC = 1 Jan 00:05 MYT)
@@ -202,6 +204,7 @@ payroll_company.work_end                ──(workshop baca)──► senarai "
 | `src/components/AppointmentsPage.jsx` | Appointment |
 | `src/lib/leave.js` | Logik baki cuti (AL/MC/UPL, cuti umum, Ahad) — ada test |
 | `src/components/StaffDetailPanel.jsx` | Panel "Staff detail" (klik nama di page Staff, admin): maklumat staf, baki AL/MC/UPL ikut tahun, senarai cuti Approved, kalendar bulanan (MC merah, AL hijau, UPL oren, Pending garis putus-putus, Ahad/cuti umum dilorek, ✓ hari clock-in) + summary bulan (hari bekerja, cuti ikut jenis, hari kerja tolak cuti, hadir, tiada clock-in tanpa cuti). Baca `attendance` (clock-in) terus ikut bulan. Export `StaffLeaveCalendar` = kalendar + summary yang sama untuk tab **Calendar** di page My Leave (staf lihat diri sendiri; tarikh masuk/keluar dari RPC `my_employment_dates()`). Baca sahaja |
+| `src/components/LeaveEditDialog.jsx` | Dialog admin "Edit approved leave" (jenis, tarikh, remark, sijil MC, sebab wajib) → RPC `admin_update_leave`. Butang Edit di panel Staff detail, Decision history dan UPL records |
 | `src/lib/leaveCalendar.js` | Grid kalendar bulan (Isnin–Ahad), peta cuti ikut tarikh, senarai/jumlah cuti Approved setahun, tempoh berkhidmat, summary bulan (`monthSummary`) — ada test |
 | `src/lib/jobCards.js` | Helper job card — ada test |
 | `src/lib/carModels.js` | Label model disahkan, kumpulan dropdown, amaran model customer berbeza — ada test |

@@ -1,6 +1,6 @@
 import { test, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { dateDays, daysInYear, leaveDays, leaveDaysByYear, getBalance, checkLeaveFits, setPublicHolidays } from './leave.js'
+import { dateDays, daysInYear, leaveDays, leaveDaysByYear, getBalance, checkLeaveFits, checkLeaveEditFits, setPublicHolidays } from './leave.js'
 
 const S = 'staff-1'
 const leave = (type, start_date, end_date, status = 'Approved') => ({ staff_id: S, type, start_date, end_date, status })
@@ -128,4 +128,16 @@ test('missing balance row reports missing with zero limit', () => {
   const b = getBalance([], S, 'MC', [], 2026)
   assert.equal(b.missing, true)
   assert.equal(b.remaining, 0)
+})
+
+test('checkLeaveEditFits only blocks edits that use more days', () => {
+  const original = { id: 'x', ...leave('AL', '2026-03-02', '2026-03-04') } // Mon-Wed, 3 days
+  const leaves = [original, leave('AL', '2026-04-06', '2026-04-10')] // 5 more days: 8 used of limit 6
+  const balances = [bal(2026, 'AL', 6), bal(2026, 'MC', 14)]
+  assert.equal(checkLeaveEditFits(leaves, balances, original, 'AL', '2026-03-02', '2026-03-03'), '') // shorter
+  assert.equal(checkLeaveEditFits(leaves, balances, original, 'AL', '2026-03-03', '2026-03-05'), '') // moved, same days
+  assert.match(checkLeaveEditFits(leaves, balances, original, 'AL', '2026-03-02', '2026-03-05'), /only 1 is left/) // 4 > 3, 1 left
+  assert.equal(checkLeaveEditFits(leaves, balances, original, 'MC', '2026-03-02', '2026-03-04'), '') // other type, room left
+  assert.equal(checkLeaveEditFits(leaves, balances, original, 'UPL', '2026-03-02', '2026-03-10'), '')
+  assert.match(checkLeaveEditFits(leaves, balances, original, 'AL', '2026-03-08', '2026-03-08'), /Sundays/)
 })
