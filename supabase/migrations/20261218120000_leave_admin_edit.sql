@@ -1,0 +1,134 @@
+-- Admin edit cuti Approved (module WORKSHOP).
+--
+-- leave_request_audit : log setiap edit cuti oleh admin (old/new, siapa, sebab wajib).
+--                       Ditulis oleh RPC admin_update_leave sahaja (tiada polisi insert/update/delete).
+-- admin_update_leave  : RPC admin. Tukar jenis (MC/AL/UPL), tarikh, remark admin dan lampiran
+--                       (sijil MC) bagi satu cuti Approved, dalam satu transaksi:
+--                         1. semak admin, sebab, cuti masih sama seperti yang admin nampak (elak tindih edit)
+--                         2. update leave_requests (trigger leave_overlap_check sedia ada tetap jalan)
+--                         3. tulis leave_request_audit
+--                         4. attendance_absences yang dipaut ke cuti ini tetapi tarikhnya kini di luar
+--                            julat baru -> kembali 'absent' (jika tidak, hari itu terlepas dari potongan)
+--                         5. ABSENT dalam julat baru -> 'leave' (guna link_leave_to_absences sedia ada)
+--
+-- Kesan payroll: TIADA perubahan struktur pada leave_requests, enum leave_type, attendance,
+-- leave_balances, profiles atau table payroll_*. Payroll baca leave_requests (UPL Approved) dan
+-- attendance_absences (status 'absent') seperti biasa, jadi edit cuti akan mengubah potongan UPL/ABSENT
+-- dalam run gaji yang BELUM finalise. Run finalised dikunci dan tidak berubah (pelarasan dibuat di payroll).
+
+-- 1) Table audit -----------------------------------------------------------------
+create table public.leave_request_audit (
+  id bigint generated always as identity primary key,
+  leave_request_id uuid not null,        -- tiada FK: log kekal walaupun cuti dipadam
+  staff_id uuid not null,
+  old_row jsonb not null,
+  new_row jsonb not null,
+  changed_by uuid,
+  reason text not null,
+  changed_at timestamptz not null default now(),
+  constraint leave_request_audit_reason_len check (length(trim(reason)) between 1 and 500)
+);
+
+create index leave_request_audit_leave_idx on public.leave_request_audit (leave_request_id, changed_at);
+
+alter table public.leave_request_audit enable row level security;
+
+create policy "leave request audit admin read" on public.leave_request_audit
+for select to authenticated using (public.is_admin());
+
+revoke all on public.leave_request_audit from anon;
+
+-- 2) RPC admin_update_leave --------------------------------------------------------
+-- p_expected_* = nilai yang admin nampak sebelum edit. Jika cuti dah berubah, ralat LEAVE_CHANGED.
+-- p_attachment_path NULL = kekalkan lampiran sedia ada.
+create or replace function public.admin_update_leave(
+  p_id uuid,
+  p_expected_type public.leave_type,
+  p_expected_start date,
+  p_expected_end date,
+  p_type public.leave_type,
+  p_start date,
+  p_end date,
+  p_admin_remark text,
+  p_attachment_path text,
+  p_reason text
+)
+returns public.leave_requests
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_old public.leave_requests;
+  v_new public.leave_requests;
+  v_reason text := trim(coalesce(p_reason, ''));
+  v_remark text := nullif(trim(coalesce(p_admin_remark, '')), '');
+  v_row record;
+begin
+  if not public.is_admin() then
+    raise exception 'Admin only' using errcode = '42501';
+  end if;
+  if length(v_reason) < 1 or length(v_reason) > 500 then
+    raise exception 'A reason for the change is required (max 500 characters)' using errcode = '22023';
+  end if;
+  if p_start is null or p_end is null or p_end < p_start then
+    raise exception 'End date must be on or after the start date' using errcode = '22023';
+  end if;
+
+  select * into v_old from public.leave_requests where id = p_id for update;
+  if not found then
+    raise exception 'Leave record not found' using errcode = 'P0002';
+  end if;
+  if v_old.status <> 'Approved' then
+    raise exception 'Only approved leave can be edited' using errcode = '22023';
+  end if;
+  -- Lampiran mesti dalam folder staff itu sendiri dalam bucket leave-attachments.
+  if p_attachment_path is not null and split_part(p_attachment_path, '/', 1) <> v_old.staff_id::text then
+    raise exception 'Invalid attachment path' using errcode = '22023';
+  end if;
+  if v_old.type <> p_expected_type or v_old.start_date <> p_expected_start or v_old.end_date <> p_expected_end then
+    raise exception 'LEAVE_CHANGED: this leave was changed by someone else. Reload and try again.' using errcode = '40001';
+  end if;
+
+  update public.leave_requests
+     set type = p_type,
+         start_date = p_start,
+         end_date = p_end,
+         admin_remark = v_remark,
+         attachment_path = coalesce(p_attachment_path, attachment_path)
+   where id = p_id
+  returning * into v_new;
+
+  if to_jsonb(v_new) = to_jsonb(v_old) then
+    raise exception 'Nothing was changed' using errcode = '22023';
+  end if;
+
+  insert into public.leave_request_audit (leave_request_id, staff_id, old_row, new_row, changed_by, reason)
+  values (v_new.id, v_new.staff_id, to_jsonb(v_old), to_jsonb(v_new), auth.uid(), v_reason);
+
+  -- ABSENT yang dipaut ke cuti ini tetapi kini di luar julat: kembali 'absent'.
+  for v_row in
+    update public.attendance_absences
+       set status = 'absent', leave_request_id = null,
+           reason = left(format('Cuti %s diubah, tarikh ini tiada lagi dalam cuti: %s', v_new.type, v_reason), 500)
+     where leave_request_id = v_new.id
+       and (absence_date < v_new.start_date or absence_date > v_new.end_date)
+    returning staff_id, absence_date
+  loop
+    perform public.attendance_absence_notify(
+      v_row.staff_id,
+      'Status kehadiran dikemas kini',
+      format('Cuti anda telah diubah oleh admin. Rekod %s kini kembali sebagai tidak hadir tanpa kebenaran.',
+             to_char(v_row.absence_date, 'DD/MM/YYYY')),
+      'alert', 'admin', auth.uid());
+  end loop;
+
+  -- ABSENT dalam julat baru: tukar ke 'leave' (fungsi sedia ada, semak admin sendiri).
+  perform public.link_leave_to_absences(v_new.id);
+
+  return v_new;
+end;
+$$;
+
+revoke all on function public.admin_update_leave(uuid, public.leave_type, date, date, public.leave_type, date, date, text, text, text) from public, anon;
+grant execute on function public.admin_update_leave(uuid, public.leave_type, date, date, public.leave_type, date, date, text, text, text) to authenticated;

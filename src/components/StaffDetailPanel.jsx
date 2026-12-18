@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { CalendarDays, Check, ChevronLeft, ChevronRight, Pencil, X } from 'lucide-react'
+import { CalendarDays, Check, ChevronLeft, ChevronRight, Paperclip, Pencil, X } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import { formatDate, todayLocal, yearLocal } from '../lib/date'
 import { dateDays, getBalance, isNonWorkingDay } from '../lib/leave'
@@ -156,7 +156,7 @@ export function StaffLeaveCalendar({ person, leaves, holidays = [], employment =
   return <LeaveCalendar person={person} leaves={leaves} holidayNames={holidayNames} month={month} setMonth={setMonth} employment={employment} attendance={attendance} />
 }
 
-export default function StaffDetailPanel({ person, employment = {}, leaves, balances, holidays = [], attendance = [], editorOpen = false, onClose, onEdit }) {
+export default function StaffDetailPanel({ person, employment = {}, leaves, balances, holidays = [], attendance = [], editorOpen = false, onClose, onEdit, onEditLeave, onOpenAttachment }) {
   const currentYear = yearLocal()
   const [year, setYear] = useState(currentYear)
   const [month, setMonth] = useState(() => todayLocal().slice(0, 7))
@@ -228,7 +228,7 @@ export default function StaffDetailPanel({ person, employment = {}, leaves, bala
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold text-white">Approved leave · {year}</h3><div className="text-xs text-slate-500">AL {totals.AL} · MC {totals.MC} · UPL {totals.UPL} day(s)</div></div>
           {approved.length ? <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[34rem] text-left text-sm">
-            <thead className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-2 pr-3">Type</th><th className="pb-2 pr-3">Dates</th><th className="pb-2 pr-3">Days</th><th className="pb-2">Reason</th></tr></thead>
+            <thead className="border-b border-white/10 text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-2 pr-3">Type</th><th className="pb-2 pr-3">Dates</th><th className="pb-2 pr-3">Days</th><th className="pb-2 pr-3">Reason</th>{onEditLeave && <th className="pb-2 text-right">Actions</th>}</tr></thead>
             <tbody className="divide-y divide-white/5">{approved.map((item) => {
               const spans = item.start_date.slice(0, 4) !== item.end_date.slice(0, 4)
               const calendarDays = dateDays(item.start_date, item.end_date)
@@ -236,7 +236,8 @@ export default function StaffDetailPanel({ person, employment = {}, leaves, bala
                 <td className="py-3 pr-3"><Badge className={TYPE_STYLE[item.type]?.chip}>{item.type}</Badge></td>
                 <td className="whitespace-nowrap py-3 pr-3 text-white">{item.start_date === item.end_date ? formatDate(item.start_date) : `${formatDate(item.start_date)} – ${formatDate(item.end_date)}`}</td>
                 <td className="whitespace-nowrap py-3 pr-3 text-white">{item.daysInYear}{spans ? <span className="text-xs text-slate-500"> in {year}</span> : null}{item.type !== 'UPL' && calendarDays > item.daysInYear && !spans ? <div className="text-xs text-slate-500">{calendarDays - item.daysInYear} Sun/holiday not counted</div> : null}</td>
-                <td className="py-3 text-slate-300">{item.reason || '—'}{item.remark ? <div className="text-xs text-slate-500">Admin: {item.remark}</div> : null}</td>
+                <td className="py-3 pr-3 text-slate-300">{item.reason || '—'}{item.remark ? <div className="text-xs text-slate-500">Admin: {item.remark}</div> : null}{item.attachment_name && onOpenAttachment ? <button type="button" onClick={() => onOpenAttachment(item.attachment_name)} className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-electric hover:underline"><Paperclip size={12} /> View attachment</button> : null}</td>
+                {onEditLeave && <td className="py-3 text-right"><button type="button" onClick={() => onEditLeave(item)} className="inline-flex min-h-8 items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-2.5 text-xs font-semibold text-white hover:bg-white/10"><Pencil size={12} /> Edit</button></td>}
               </tr>
             })}</tbody>
           </table></div> : <p className="mt-4 text-sm text-slate-500">No approved leave in {year}.</p>}
