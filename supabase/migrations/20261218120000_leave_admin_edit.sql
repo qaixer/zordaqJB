@@ -9,7 +9,11 @@
 --                         3. tulis leave_request_audit
 --                         4. attendance_absences yang dipaut ke cuti ini tetapi tarikhnya kini di luar
 --                            julat baru -> kembali 'absent' (jika tidak, hari itu terlepas dari potongan)
---                         5. ABSENT dalam julat baru -> 'leave' (guna link_leave_to_absences sedia ada)
+--                         5. Hari LEPAS yang dibuang dari cuti dan tiada rekod langsung (tiada clock-in, tiada
+--                            cuti lain, hari bekerja dalam tempoh kerja) -> ABSENT baru, ikut peraturan cron
+--                            auto-ABSENT (attendance_absence_candidates). Cron melangkau hari bercuti, jadi
+--                            tanpa langkah ini hari itu dibayar penuh.
+--                         6. ABSENT dalam julat baru -> 'leave' (guna link_leave_to_absences sedia ada)
 --
 -- Kesan payroll: TIADA perubahan struktur pada leave_requests, enum leave_type, attendance,
 -- leave_balances, profiles atau table payroll_*. Payroll baca leave_requests (UPL Approved) dan
@@ -64,6 +68,8 @@ declare
   v_reason text := trim(coalesce(p_reason, ''));
   v_remark text := nullif(trim(coalesce(p_admin_remark, '')), '');
   v_row record;
+  v_day date;
+  v_today date := (now() at time zone 'Asia/Kuala_Lumpur')::date;
 begin
   if not public.is_admin() then
     raise exception 'Admin only' using errcode = '42501';
@@ -121,6 +127,28 @@ begin
       format('Cuti anda telah diubah oleh admin. Rekod %s kini kembali sebagai tidak hadir tanpa kebenaran.',
              to_char(v_row.absence_date, 'DD/MM/YYYY')),
       'alert', 'admin', auth.uid());
+  end loop;
+
+  -- Hari lepas yang dibuang dari cuti dan tiada rekod: ABSENT baru (peraturan sama dengan cron).
+  for v_day in
+    select d::date from generate_series(v_old.start_date, v_old.end_date, interval '1 day') d
+     where (d::date < v_new.start_date or d::date > v_new.end_date) and d::date < v_today
+  loop
+    if exists (select 1 from public.attendance_absence_candidates(v_day) c
+                where c.staff_id = v_new.staff_id and not c.pending_leave) then
+      insert into public.attendance_absences (staff_id, absence_date, status, source, set_by, reason)
+      values (v_new.staff_id, v_day, 'absent', 'admin', auth.uid(),
+              left(format('Cuti %s diubah, tarikh ini tiada lagi dalam cuti dan tiada clock-in: %s', v_new.type, v_reason), 500))
+      on conflict (staff_id, absence_date) do nothing;
+      if found then
+        perform public.attendance_absence_notify(
+          v_new.staff_id,
+          'Tidak hadir tanpa kebenaran',
+          format('Cuti anda telah diubah oleh admin. %s tiada lagi dalam cuti dan tiada rekod hadir, jadi direkodkan tidak hadir tanpa kebenaran. '
+                 'Jika ini silap, maklumkan Paan.', to_char(v_day, 'DD/MM/YYYY')),
+          'alert', 'admin', auth.uid());
+      end if;
+    end if;
   end loop;
 
   -- ABSENT dalam julat baru: tukar ke 'leave' (fungsi sedia ada, semak admin sendiri).

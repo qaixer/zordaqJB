@@ -67,7 +67,7 @@ export default function LeaveEditDialog({ leave, person, leaves, balances, onClo
         {form.file && <div className="flex items-center gap-2 text-xs text-electric"><Paperclip size={13} /> {form.file.name}</div>}
         <Field label="Reason for change (required)" hint="Saved in the audit log with your name and the time."><input required value={form.reason} onChange={set('reason')} maxLength={500} placeholder="Example: MC slip received for 11 Dec" className={inputClass} /></Field>
         <div className="rounded-2xl border border-ember/20 bg-ember/10 p-3 text-xs leading-relaxed text-ember">
-          Payroll uses this leave. Changing to or from UPL changes the pay deduction in the next payroll run that is not finalised yet. A finalised payslip does not change; make an adjustment in payroll instead.
+          Payroll uses this leave. Changing to or from UPL changes the pay deduction in the next payroll run that is not finalised yet. A finalised payslip does not change; make an adjustment in payroll instead. Past working days removed from this leave with no clock-in are marked ABSENT (unpaid), same as the daily auto-ABSENT check.
         </div>
         {error && <div className="rounded-2xl bg-red-400/10 p-3 text-sm text-red-100">{error}</div>}
         <div className="flex gap-2">
