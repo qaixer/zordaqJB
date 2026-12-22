@@ -1,0 +1,641 @@
+// Tindakan Web UI diagnostik. Setiap tindakan terima actor yang SUDAH disahkan oleh index.ts.
+import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
+import Anthropic from "npm:@anthropic-ai/sdk@1.19.0";
+import {
+  type Actor,
+  addUsage,
+  AgentRefusal,
+  AgentTimeout,
+  anthropicClient,
+  buildCaseContext,
+  type CaseRow,
+  type Ctx,
+  ERROR_LOG_PREFIX,
+  loadAllowedSources,
+  type Meter,
+  newMeter,
+  runAgentTurn,
+  summariseCase,
+  withDeadline,
+} from "../diag-agent/agent.ts";
+import { findUnsourcedSpecs } from "../diag-agent/lib.ts";
+import {
+  ACTIVE_STATUSES,
+  ApiError,
+  type Body,
+  casePatch,
+  EXPLAIN_PREFIX,
+  EXPLAIN_SYSTEM_PROMPT,
+  MAX_INPUT_CHARS,
+  needUuid,
+  OPEN_STATUSES,
+  optionalUuid,
+  type RequestRow,
+  requestView,
+  resultFlag,
+  scrub,
+  technicianFacts,
+  text,
+  WEB_SYSTEM_PROMPT,
+} from "./lib.ts";
+
+// Had yang sama dengan bot (secret sama), dan kos dikira bersama melalui diag_messages.
+const MAX_MESSAGES = Number(Deno.env.get("DIAG_MAX_USER_MESSAGES") || 20);
+const BUDGET_USD = Number(Deno.env.get("DIAG_MONTHLY_BUDGET_USD") || 12);
+const MAX_EXPLAINS = 20;
+const TURN_BUDGET_MS = 100_000;
+const LOCK_SECONDS = 200;
+const RECENT_FULL_MESSAGES = 6;
+
+export type Deps = { db: SupabaseClient; actor: Actor; background: (work: Promise<unknown>) => void };
+
+function dbFail(what: string, error: { message: string; code?: string }): never {
+  // P0001 = raise exception dari function/trigger kita sendiri: mesejnya memang untuk pengguna.
+  if (error.code === "P0001") throw new ApiError(409, "ditolak", error.message);
+  throw new Error(`${what}: ${error.message}`);
+}
+
+async function loadCase(db: SupabaseClient, id: string): Promise<CaseRow> {
+  const { data, error } = await db.from("diag_cases").select("*").eq("id", id).maybeSingle();
+  if (error) dbFail("Gagal baca kes", error);
+  if (!data) throw new ApiError(404, "tiada", "Kes tidak dijumpai.");
+  return data as CaseRow;
+}
+
+function requireOpen(c: CaseRow) {
+  if (!OPEN_STATUSES.includes(c.status)) {
+    throw new ApiError(409, "status", `Kes ini berstatus ${c.status}, bukan kes terbuka.`);
+  }
+}
+
+async function logMessage(db: SupabaseClient, row: Record<string, unknown>): Promise<string> {
+  const { data, error } = await db.from("diag_messages").insert(row).select("id").single();
+  if (error) dbFail("Gagal rekod mesej", error);
+  return data.id as string;
+}
+
+function meterColumns(meter: Meter) {
+  return { model: meter.model, tokens_in: meter.tokensIn, tokens_out: meter.tokensOut, cost_usd: meter.cost };
+}
+
+// Simpan jawapan AI bersama kos. Jika gagal, cuba rekod kos sahaja (had bajet bergantung padanya).
+async function logReply(db: SupabaseClient, caseId: string, content: string, meter: Meter): Promise<string> {
+  try {
+    return await logMessage(db, { case_id: caseId, role: "assistant", content, ...meterColumns(meter) });
+  } catch (error) {
+    await logCostOnly(db, caseId, meter, "log jawapan gagal; rekod kos sahaja");
+    throw error;
+  }
+}
+
+async function logCostOnly(db: SupabaseClient, caseId: string, meter: Meter, note: string) {
+  if (!meter.cost && !meter.tokensIn) return;
+  const { error } = await db.from("diag_messages").insert({
+    case_id: caseId,
+    role: "assistant",
+    content: `${ERROR_LOG_PREFIX} ${note}`.slice(0, 1000),
+    ...meterColumns(meter),
+  });
+  if (error) console.error(`Rekod kos gagal: ${error.message}`);
+}
+
+export function describeError(error: unknown): string {
+  if (error instanceof ApiError || error instanceof AgentRefusal || error instanceof AgentTimeout) return error.message;
+  if (error instanceof Anthropic.APIConnectionTimeoutError) return "Claude lambat menjawab. Cuba lagi sekejap lagi.";
+  if (error instanceof Anthropic.APIConnectionError) return "Tak dapat hubungi Claude API. Cuba lagi sekejap lagi.";
+  if (error instanceof Anthropic.APIError) {
+    const status = error.status ?? 0;
+    const type = String((error.error as { error?: { type?: string } } | undefined)?.error?.type ?? "");
+    if (type === "billing_error" || /credit balance|usage limits?|spend limit/i.test(String(error.message))) {
+      return "Kredit atau had perbelanjaan Claude Console habis. Paan perlu semak Claude Console.";
+    }
+    if (status === 401 || status === 403) return `API key Claude ditolak (${status}). Paan perlu semak Supabase secrets.`;
+    if (status === 429) return "Had Claude API dicapai (429). Cuba lagi sekejap lagi.";
+    if (status >= 500) return "Claude sedang sibuk atau bermasalah. Cuba lagi sekejap lagi.";
+    return `Ralat Claude API (${status}).`;
+  }
+  return "Ralat dalaman. Cuba lagi.";
+}
+
+async function assertBudget(db: SupabaseClient) {
+  const { data, error } = await db.rpc("diag_month_cost_usd");
+  if (error) dbFail("Gagal kira kos bulan ini", error);
+  const used = Number(data ?? 0);
+  if (used >= BUDGET_USD) {
+    throw new ApiError(429, "bajet", `Had bajet AI bulan ini dicapai (USD ${used.toFixed(2)} daripada USD ${BUDGET_USD}).`);
+  }
+}
+
+async function requestById(db: SupabaseClient, id: string) {
+  const { data, error } = await db.from("diag_web_requests")
+    .select("id, kind, status, error, busy_until, created_at, finished_at, reply_message_id").eq("id", id).single();
+  if (error) dbFail("Gagal baca permintaan", error);
+  return requestView(data as RequestRow);
+}
+
+async function finish(db: SupabaseClient, id: string, error: string | null, replyId: string | null = null) {
+  const { error: dbError } = await db.rpc("diag_web_request_finish", {
+    p_id: id,
+    p_error: error,
+    p_reply_message_id: replyId,
+  });
+  // Jangan gagal di sini: kunci akan luput sendiri selepas LOCK_SECONDS.
+  if (dbError) console.error(`Tamatkan permintaan gagal: ${dbError.message}`);
+}
+
+// Ambil kunci kes, jalankan `start` sebelum membalas, kemudian kerja panjang (jika ada) di latar.
+// `start` pulangkan kerja latar, atau null jika sudah siap. Ralat dalam mana-mana bahagian direkod.
+async function withRequest(
+  deps: Deps,
+  opts: { id: string; caseId: string; kind: string; input: string | null },
+  start: () => Promise<(() => Promise<string | null>) | null>,
+) {
+  const { db, actor } = deps;
+  const { data, error } = await db.rpc("diag_web_request_claim", {
+    p_id: opts.id,
+    p_case_id: opts.caseId,
+    p_profile_id: actor.profileId,
+    p_kind: opts.kind,
+    p_input: opts.input,
+    p_seconds: LOCK_SECONDS,
+  });
+  if (error) dbFail("Gagal ambil kunci kes", error);
+  if (data === "ulangan") return { request: await requestById(db, opts.id), duplicate: true };
+  if (data !== "ok") throw new ApiError(409, "sibuk", "Kes ini sedang diproses. Tunggu sehingga siap.");
+
+  let work: (() => Promise<string | null>) | null;
+  try {
+    work = await start();
+  } catch (e) {
+    await finish(db, opts.id, describeError(e));
+    throw e;
+  }
+  if (!work) {
+    await finish(db, opts.id, null);
+  } else {
+    const run = work;
+    deps.background((async () => {
+      try {
+        await finish(db, opts.id, null, await run());
+      } catch (e) {
+        console.error(`diag-web ${opts.kind} gagal: ${scrub(e instanceof Error ? e.message : String(e))}`);
+        await finish(db, opts.id, describeError(e));
+      }
+    })());
+  }
+  return { request: await requestById(db, opts.id), duplicate: false };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Baca
+// ---------------------------------------------------------------------------------------------
+async function listCases({ db }: Deps, body: Body) {
+  const jobCardId = optionalUuid(body, "job_card_id");
+  let query = db.from("diag_cases")
+    .select("id, job_card_id, plate_no, car_desc, engine_variant, dtcs, symptoms, status, channel, created_at, closed_at")
+    .order("created_at", { ascending: false }).limit(50);
+  query = jobCardId ? query.eq("job_card_id", jobCardId) : query.in("status", ACTIVE_STATUSES);
+  const { data, error } = await query;
+  if (error) dbFail("Gagal baca senarai kes", error);
+  return { cases: data };
+}
+
+async function getCase({ db, actor }: Deps, body: Body) {
+  const c = await loadCase(db, needUuid(body, "case_id"));
+  const [job, model, steps, results, hyps, messages, cause, feedback, request] = await Promise.all([
+    db.from("job_cards").select("id, status, customer_complaint, mileage_km, check_in_date").eq("id", c.job_card_id)
+      .maybeSingle(),
+    c.car_model_id
+      ? db.from("car_models").select("id, brand, model, variant").eq("id", c.car_model_id).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    db.from("diag_steps").select(
+      "id, step_no, test, purpose, expected, status, created_at, reference:diag_reference_data(id, item, value, unit, condition, source)",
+    ).eq("case_id", c.id).order("step_no"),
+    db.from("diag_test_results").select("id, step_id, value, unit, flag, note, entered_by, created_at").eq("case_id", c.id)
+      .order("created_at"),
+    db.from("diag_hypotheses").select("id, cause, level, evidence, step_ids, created_at").eq("case_id", c.id)
+      .order("created_at", { ascending: false }).limit(20),
+    // 200 mesej TERKINI, kemudian disusun semula ikut masa.
+    db.from("diag_messages").select("id, role, content, cost_usd, created_at").eq("case_id", c.id)
+      .not("content", "like", `${ERROR_LOG_PREFIX}%`).order("created_at", { ascending: false }).limit(200),
+    db.from("diag_confirmed_causes").select(
+      "cause, fix_done, system, component, closed_by, verified_by, verified_at, comeback",
+    ).eq("case_id", c.id).maybeSingle(),
+    db.from("diag_feedback").select("id, message_id, note, reported_by").eq("case_id", c.id),
+    db.from("diag_web_requests")
+      .select("id, kind, status, error, busy_until, created_at, finished_at, reply_message_id").eq("case_id", c.id)
+      .order("created_at", { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  for (const r of [job, model, steps, results, hyps, messages, cause, feedback, request]) {
+    if (r.error) dbFail("Gagal baca kes", r.error);
+  }
+  const latest = hyps.data?.[0]?.created_at;
+  return {
+    case: c,
+    job_card: job.data,
+    car_model: model.data,
+    steps: steps.data,
+    results: results.data,
+    hypotheses: (hyps.data ?? []).filter((h) => h.created_at === latest),
+    messages: (messages.data ?? []).reverse().map(({ cost_usd, ...m }) => actor.isAdmin ? { ...m, cost_usd } : m),
+    cause: cause.data,
+    feedback: feedback.data,
+    request: request.data ? requestView(request.data as RequestRow) : null,
+    limits: { messages_used: c.message_count, messages_max: MAX_MESSAGES },
+  };
+}
+
+async function getRequest({ db }: Deps, body: Body) {
+  const id = needUuid(body, "request_id");
+  const { data, error } = await db.from("diag_web_requests").select("id").eq("id", id).maybeSingle();
+  if (error) dbFail("Gagal baca permintaan", error);
+  if (!data) throw new ApiError(404, "tiada", "Permintaan tidak dijumpai.");
+  return { request: await requestById(db, id) };
+}
+
+async function usage({ db }: Deps) {
+  const { data, error } = await db.rpc("diag_month_cost_usd");
+  if (error) dbFail("Gagal kira kos", error);
+  return { month_cost_usd: Number(data ?? 0), budget_usd: BUDGET_USD };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tulis tanpa AI
+// ---------------------------------------------------------------------------------------------
+async function activeCaseFor(db: SupabaseClient, jobCardId: string): Promise<CaseRow | null> {
+  const { data, error } = await db.from("diag_cases").select("*").eq("job_card_id", jobCardId)
+    .in("status", ACTIVE_STATUSES).maybeSingle();
+  if (error) dbFail("Gagal baca kes", error);
+  return data as CaseRow | null;
+}
+
+async function openCase({ db, actor }: Deps, body: Body) {
+  const jobCardId = needUuid(body, "job_card_id");
+  const existing = await activeCaseFor(db, jobCardId);
+  if (existing) return { case: existing, created: false };
+
+  const { data: job, error: jobError } = await db.from("job_cards").select("id, plate_no, status, mileage_km")
+    .eq("id", jobCardId).maybeSingle();
+  if (jobError) dbFail("Gagal baca job card", jobError);
+  if (!job) throw new ApiError(404, "tiada", "Job card tidak dijumpai.");
+  if (job.status === "Collected") {
+    throw new ApiError(409, "status", "Job card ini sudah Collected. Kes diagnostik perlukan job card yang terbuka.");
+  }
+  const { data: vehicle, error: vehicleError } = await db.from("vehicles").select("car_model, car_model_id")
+    .eq("plate_no", job.plate_no).maybeSingle();
+  if (vehicleError) dbFail("Gagal baca kenderaan", vehicleError);
+
+  // engine_variant SENGAJA kosong: varian dalam car_models tidak semestinya enjin (contoh "OLD").
+  // Juruteknik sahkan enjin melalui update_case sebelum analisis pertama.
+  const { data: created, error } = await db.from("diag_cases").insert({
+    job_card_id: job.id,
+    plate_no: job.plate_no,
+    car_model_id: vehicle?.car_model_id ?? null,
+    car_desc: vehicle?.car_model ?? null,
+    mileage_km: job.mileage_km ?? null,
+    channel: "app",
+    opened_by: actor.profileId,
+  }).select("*").single();
+  if (error) {
+    // Orang lain baru buka kes untuk job card yang sama (index unik kes terbuka).
+    const other = error.code === "23505" ? await activeCaseFor(db, jobCardId) : null;
+    if (other) return { case: other, created: false };
+    dbFail("Gagal buka kes", error);
+  }
+  return { case: created, created: true };
+}
+
+async function updateCase({ db }: Deps, body: Body) {
+  const id = needUuid(body, "case_id");
+  const patch = casePatch(body);
+  if (!Object.keys(patch).length) throw new ApiError(400, "input", "Tiada medan untuk disimpan.");
+  if (patch.car_model_id) {
+    const { data, error } = await db.from("car_models").select("id").eq("id", patch.car_model_id).eq("is_active", true)
+      .maybeSingle();
+    if (error) dbFail("Gagal baca model", error);
+    if (!data) throw new ApiError(400, "input", "Model kereta tidak dijumpai atau tidak aktif.");
+  }
+  const { data, error } = await db.from("diag_cases").update(patch).eq("id", id).in("status", OPEN_STATUSES)
+    .select("*").maybeSingle();
+  if (error) dbFail("Gagal simpan kes", error);
+  if (!data) requireOpen(await loadCase(db, id));
+  return { case: data };
+}
+
+async function saveResult({ db, actor }: Deps, body: Body) {
+  const id = needUuid(body, "result_id");
+  const { data, error } = await db.rpc("diag_web_save_result", {
+    p_id: id,
+    p_case_id: needUuid(body, "case_id"),
+    p_step_id: optionalUuid(body, "step_id"),
+    p_profile_id: actor.profileId,
+    p_value: text(body, "value", 500, true),
+    p_unit: text(body, "unit", 40),
+    p_flag: resultFlag(body),
+    p_note: text(body, "note", 1000),
+  });
+  if (error) dbFail("Gagal simpan keputusan", error);
+  return { result_id: id, created: data === true };
+}
+
+// Betulkan bacaan yang tersalah taip. Pemilik bacaan atau admin, semasa kes masih terbuka.
+async function editResult({ db, actor }: Deps, body: Body) {
+  const id = needUuid(body, "result_id");
+  const { data: row, error: readError } = await db.from("diag_test_results").select("id, case_id, entered_by")
+    .eq("id", id).maybeSingle();
+  if (readError) dbFail("Gagal baca keputusan", readError);
+  if (!row) throw new ApiError(404, "tiada", "Keputusan tidak dijumpai.");
+  if (!actor.isAdmin && row.entered_by !== actor.profileId) {
+    throw new ApiError(403, "akses", "Hanya orang yang mengisi atau admin boleh membetulkan keputusan ini.");
+  }
+  requireOpen(await loadCase(db, row.case_id));
+  const { error } = await db.from("diag_test_results").update({
+    value: text(body, "value", 500, true),
+    unit: text(body, "unit", 40) || null,
+    flag: resultFlag(body),
+    note: text(body, "note", 1000) || null,
+  }).eq("id", id);
+  if (error) dbFail("Gagal simpan keputusan", error);
+  return { result_id: id };
+}
+
+async function skipStep({ db }: Deps, body: Body) {
+  const id = needUuid(body, "step_id");
+  const { data: step, error: readError } = await db.from("diag_steps").select("id, case_id, status").eq("id", id)
+    .maybeSingle();
+  if (readError) dbFail("Gagal baca langkah", readError);
+  if (!step) throw new ApiError(404, "tiada", "Langkah tidak dijumpai.");
+  requireOpen(await loadCase(db, step.case_id));
+  const skip = body.skip !== false;
+  const { data, error } = await db.from("diag_steps").update({ status: skip ? "dilangkau" : "dicadang" }).eq("id", id)
+    .eq("status", skip ? "dicadang" : "dilangkau").select("id");
+  if (error) dbFail("Gagal simpan langkah", error);
+  if (!data?.length && step.status !== (skip ? "dilangkau" : "dicadang")) {
+    throw new ApiError(409, "status", `Langkah ini berstatus ${step.status}.`);
+  }
+  return { step_id: id, status: skip ? "dilangkau" : "dicadang" };
+}
+
+async function saveFeedback({ db, actor }: Deps, body: Body) {
+  const messageId = needUuid(body, "message_id");
+  const note = text(body, "note", 1000) || null;
+  const { data: message, error: readError } = await db.from("diag_messages").select("id, case_id").eq("id", messageId)
+    .eq("role", "assistant").maybeSingle();
+  if (readError) dbFail("Gagal baca mesej", readError);
+  if (!message?.case_id) throw new ApiError(404, "tiada", "Jawapan tidak dijumpai.");
+  // Index unik sedia ada bergantung pada telegram_user_id (NULL untuk web), jadi semak sendiri.
+  const { data: existing, error: existingError } = await db.from("diag_feedback").select("id")
+    .eq("message_id", messageId).eq("reported_by", actor.profileId).limit(1);
+  if (existingError) dbFail("Gagal baca maklum balas", existingError);
+  const { error } = existing?.length
+    ? await db.from("diag_feedback").update(note ? { note } : { message_id: messageId }).eq("id", existing[0].id)
+    : await db.from("diag_feedback").insert({
+      case_id: message.case_id,
+      message_id: messageId,
+      reported_by: actor.profileId,
+      note,
+    });
+  if (error) dbFail("Gagal simpan maklum balas", error);
+  return { saved: true };
+}
+
+function adminOnly(actor: Actor) {
+  if (!actor.isAdmin) throw new ApiError(403, "akses", "Hanya admin boleh buat tindakan ini.");
+}
+
+async function verifyCase({ db, actor }: Deps, body: Body) {
+  adminOnly(actor);
+  const id = needUuid(body, "case_id");
+  const { error } = await db.rpc("diag_case_verify", { p_case_id: id, p_admin_profile_id: actor.profileId });
+  if (error) dbFail("Gagal sahkan", error);
+  return { case: await loadCase(db, id) };
+}
+
+async function reopenCase({ db, actor }: Deps, body: Body) {
+  adminOnly(actor);
+  const id = needUuid(body, "case_id");
+  const { error } = await db.rpc("diag_case_reopen", { p_case_id: id, p_admin_profile_id: actor.profileId });
+  if (error?.code === "23505") {
+    throw new ApiError(409, "status", "Job card ini sudah ada kes lain yang terbuka.");
+  }
+  if (error) dbFail("Gagal buka semula", error);
+  return { case: await loadCase(db, id) };
+}
+
+async function cancelCase(deps: Deps, body: Body) {
+  const { db } = deps;
+  const caseId = needUuid(body, "case_id");
+  const reason = text(body, "reason", 500, true);
+  return await withRequest(deps, { id: needUuid(body, "request_id"), caseId, kind: "batal", input: reason }, async () => {
+    const { data, error } = await db.from("diag_cases").update({ status: "batal" }).eq("id", caseId)
+      .in("status", OPEN_STATUSES).select("id");
+    if (error) dbFail("Gagal batalkan kes", error);
+    if (!data?.length) requireOpen(await loadCase(db, caseId));
+    return null;
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dengan AI
+// ---------------------------------------------------------------------------------------------
+function withFlags(reply: string, flagged: string[]) {
+  return flagged.length
+    ? `${reply}\n\n⚠️ Semakan automatik: nilai ini tiada dalam rujukan disahkan atau data juruteknik: ${
+      flagged.join(", ")
+    }. Anggap belum disahkan, semak manual.`
+    : reply;
+}
+
+async function analyse(deps: Deps, body: Body) {
+  const { db, actor } = deps;
+  const caseId = needUuid(body, "case_id");
+  const typed = text(body, "text", MAX_INPUT_CHARS);
+  const requestId = needUuid(body, "request_id");
+  return await withRequest(
+    deps,
+    { id: requestId, caseId, kind: "analisis", input: typed || null },
+    async () => {
+      const c = await loadCase(db, caseId);
+      requireOpen(c);
+      if (!c.car_model_id || !c.engine_variant) {
+        throw new ApiError(409, "varian", "Sahkan model kereta dan varian enjin sebelum analisis.");
+      }
+      if (c.message_count >= MAX_MESSAGES) {
+        throw new ApiError(429, "had_mesej", `Had ${MAX_MESSAGES} mesej untuk kes ini sudah dicapai (kawalan kos).`);
+      }
+      await assertBudget(db);
+      // Dilog walaupun tanpa teks, supaya setiap panggilan Sonnet dikira dalam had mesej kes.
+      const userText = typed || "Analisis maklumat dan keputusan ujian terkini, kemudian beri langkah seterusnya.";
+      const userMessageId = await logMessage(db, { case_id: caseId, role: "user", content: userText });
+      const { error } = await db.from("diag_web_requests").update({ user_message_id: userMessageId }).eq("id", requestId);
+      if (error) console.error(`Pautan mesej gagal: ${error.message}`);
+
+      return async () => {
+        const fresh = await loadCase(db, caseId);
+        const meter = newMeter();
+        let result;
+        try {
+          result = await runAgentTurn({
+            db,
+            caseRow: fresh,
+            actor,
+            userText,
+            userMessageId,
+            maxMessages: MAX_MESSAGES,
+            meter,
+            deadline: Date.now() + TURN_BUDGET_MS,
+            systemPrompt: WEB_SYSTEM_PROMPT,
+            history: { recentFull: RECENT_FULL_MESSAGES, excludePrefix: EXPLAIN_PREFIX },
+            technicianFacts: technicianFacts(fresh),
+          });
+        } catch (error) {
+          await logCostOnly(db, caseId, meter, describeError(error));
+          if (!meter.saved.length) throw error;
+          console.error(`diag-web analisis separuh jalan: ${scrub(error instanceof Error ? error.message : String(error))}`);
+          throw new ApiError(502, "separa", `${describeError(error)} Sudah disimpan sebelum ralat: ${meter.saved.join(", ")}.`);
+        }
+        return await logReply(db, caseId, withFlags(result.text, result.flaggedSpecs), meter);
+      };
+    },
+  );
+}
+
+async function explainStep(deps: Deps, body: Body) {
+  const { db, actor } = deps;
+  const stepId = needUuid(body, "step_id");
+  const { data: step, error } = await db.from("diag_steps").select("id, case_id, step_no, test, purpose, expected")
+    .eq("id", stepId).maybeSingle();
+  if (error) dbFail("Gagal baca langkah", error);
+  if (!step) throw new ApiError(404, "tiada", "Langkah tidak dijumpai.");
+  const caseId = step.case_id as string;
+  return await withRequest(
+    deps,
+    { id: needUuid(body, "request_id"), caseId, kind: "terang", input: `Langkah ${step.step_no}` },
+    async () => {
+      const c = await loadCase(db, caseId);
+      requireOpen(c);
+      const { count, error: countError } = await db.from("diag_web_requests").select("id", { count: "exact", head: true })
+        .eq("case_id", caseId).eq("kind", "terang");
+      if (countError) dbFail("Gagal kira penerangan", countError);
+      if ((count ?? 0) > MAX_EXPLAINS) {
+        throw new ApiError(429, "had_mesej", `Had ${MAX_EXPLAINS} penerangan untuk kes ini sudah dicapai (kawalan kos).`);
+      }
+      await assertBudget(db);
+
+      return async () => {
+        const meter = newMeter();
+        const model = Deno.env.get("DIAG_SUMMARY_MODEL") || "claude-haiku-5-5";
+        try {
+          const client = anthropicClient();
+          const context = await buildCaseContext(db, c, MAX_MESSAGES);
+          const response = await withDeadline(Date.now() + TURN_BUDGET_MS, (timeout) =>
+            client.messages.create({
+              model,
+              max_tokens: 3000,
+              system: [{ type: "text", text: EXPLAIN_SYSTEM_PROMPT }],
+              output_config: { effort: "low" },
+              messages: [{
+                role: "user",
+                content: `${context}\n\nTerangkan langkah ${step.step_no}: ${step.test}\nTujuan: ${step.purpose}\nNilai jangkaan: ${
+                  step.expected ?? "tiada dalam rujukan"
+                }`,
+              }],
+            }, { timeout }));
+          addUsage(meter, model, response);
+          if (response.stop_reason === "refusal") throw new AgentRefusal("Penerangan ditolak oleh Claude.");
+          const reply = response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text)
+            .join("\n").trim();
+          if (!reply || response.stop_reason === "max_tokens") {
+            throw new ApiError(502, "ai", "Penerangan tidak lengkap. Cuba lagi.");
+          }
+          const ctx: Ctx = { db, caseRow: c, actor, corpus: [], technicianText: "", meter, refs: new Map() };
+          await loadAllowedSources(ctx, technicianFacts(c));
+          const flagged = findUnsourcedSpecs(reply, ctx.corpus.join("\n"));
+          return await logReply(
+            db,
+            caseId,
+            `${EXPLAIN_PREFIX} Langkah ${step.step_no}\n${withFlags(reply, flagged)}`,
+            meter,
+          );
+        } catch (e) {
+          // logReply sudah merekod kos sendiri jika ia yang gagal; kos ralat lain direkod di sini.
+          if (e instanceof ApiError || e instanceof AgentRefusal) await logCostOnly(db, caseId, meter, describeError(e));
+          throw e;
+        }
+      };
+    },
+  );
+}
+
+async function closeCase(deps: Deps, body: Body) {
+  const { db, actor } = deps;
+  const caseId = needUuid(body, "case_id");
+  const cause = text(body, "cause", 1000, true);
+  const fixDone = text(body, "fix_done", 2000, true);
+  const system = text(body, "system", 100);
+  const component = text(body, "component", 100);
+  return await withRequest(
+    deps,
+    { id: needUuid(body, "request_id"), caseId, kind: "tutup", input: `Punca: ${cause}\nKerja: ${fixDone}` },
+    async () => {
+      const { error } = await db.rpc("diag_case_close", {
+        p_case_id: caseId,
+        p_profile_id: actor.profileId,
+        p_cause: cause,
+        p_fix_done: fixDone,
+        p_system: system,
+        p_component: component,
+      });
+      if (error) dbFail("Gagal tutup kes", error);
+
+      // Kes sudah ditutup. Ringkasan Haiku ialah tambahan: jika gagal, kes kekal ditutup.
+      return async () => {
+        const meter = newMeter();
+        try {
+          await assertBudget(db);
+          const c = await loadCase(db, caseId);
+          const summary = await summariseCase({
+            db,
+            caseRow: c,
+            actor,
+            cause,
+            fixDone,
+            meter,
+            deadline: Date.now() + TURN_BUDGET_MS,
+            technicianFacts: technicianFacts(c),
+          });
+          return await logReply(db, caseId, `Ringkasan kes:\n${withFlags(summary.text, summary.flaggedSpecs)}`, meter);
+        } catch (e) {
+          await logCostOnly(db, caseId, meter, `ringkasan: ${describeError(e)}`);
+          throw new ApiError(502, "ringkasan", `Kes sudah ditutup, tetapi ringkasan gagal: ${describeError(e)}`);
+        }
+      };
+    },
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+const ACTIONS: Record<string, (deps: Deps, body: Body) => Promise<unknown>> = {
+  list_cases: listCases,
+  get_case: getCase,
+  get_request: getRequest,
+  usage,
+  open_case: openCase,
+  update_case: updateCase,
+  save_result: saveResult,
+  edit_result: editResult,
+  skip_step: skipStep,
+  feedback: saveFeedback,
+  verify_case: verifyCase,
+  reopen_case: reopenCase,
+  cancel_case: cancelCase,
+  analyse,
+  explain_step: explainStep,
+  close_case: closeCase,
+};
+
+export async function handleAction(deps: Deps, body: Body) {
+  const action = Object.hasOwn(ACTIONS, String(body.action)) ? ACTIONS[String(body.action)] : null;
+  if (!action) throw new ApiError(400, "input", "Tindakan tidak dikenali.");
+  return await action(deps, body);
+}
