@@ -90,11 +90,21 @@ export function resultPatch(body: Body): Record<string, unknown> {
   return patch;
 }
 
+// Carian rujukan mengenal enjin melalui saiz seperti "1.5". Tanpa saiz itu ia guna saiz pada rekod Car Model,
+// yang mungkin salah. Jadi seragamkan "1,5" dan "1500cc", dan tolak teks tanpa saiz (kecuali kereta elektrik).
+export function engineVariant(value: string): string | null {
+  if (!value) return null;
+  const variant = value.replace(/(\d),(\d)/g, "$1.$2")
+    .replace(/\b(\d{3,4})\s*cc\b/gi, (_, cc) => (Number(cc) / 1000).toFixed(1));
+  if (/\d\.\d/.test(variant) || /\bEV\b|elektrik|electric/i.test(variant)) return variant;
+  throw new ApiError(400, "input", "Tulis saiz enjin sekali, contoh 1.5 TGDi atau 1500cc.");
+}
+
 // Medan kes yang boleh diisi dari borang. Hanya medan yang dihantar akan berubah.
 export function casePatch(body: Body): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   if (body.car_model_id !== undefined) patch.car_model_id = optionalUuid(body, "car_model_id");
-  if (body.engine_variant !== undefined) patch.engine_variant = text(body, "engine_variant", 120) || null;
+  if (body.engine_variant !== undefined) patch.engine_variant = engineVariant(text(body, "engine_variant", 120));
   if (body.symptoms !== undefined) patch.symptoms = text(body, "symptoms", 2000) || null;
   if (body.conditions !== undefined) patch.conditions = text(body, "conditions", 2000) || null;
   if (body.mileage_km !== undefined) {

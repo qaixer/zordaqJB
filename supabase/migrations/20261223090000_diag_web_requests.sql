@@ -1,4 +1,4 @@
--- Web UI diagnostik, fasa A1: satu table baru + 8 function untuk edge function diag-web.
+-- Web UI diagnostik, fasa A1: satu table baru + 9 function untuk edge function diag-web.
 -- TIADA table, trigger, policy atau function sedia ada diubah. Bot Telegram (diag-agent) tidak terjejas.
 --
 -- diag_web_requests = satu baris bagi setiap permintaan yang mengunci kes (analisis AI, penerangan
@@ -7,10 +7,12 @@
 --   2) satu permintaan aktif sahaja bagi setiap kes (index unik separa).
 --   3) status disimpan, jadi skrin boleh di-refresh semasa AI masih memproses.
 --   4) rekod siapa yang hantar (diag_messages hanya ada telegram_user_id).
--- Dua jenis lagi ialah rekod sahaja, terus 'siap' dan tidak mengunci kes:
+-- Tiga jenis lagi ialah rekod sahaja, terus 'siap' dan tidak mengunci kes:
 --   'enjin'  = varian enjin yang disahkan oleh orang dalam borang (input = teks varian).
 --   'bacaan' = bacaan yang disimpan atau dibetulkan tanpa AI (input = id diag_test_results), supaya
 --              skrin tahu bacaan mana yang belum dinilai oleh AI.
+--   'lapuk'  = masa rujukan pada kes ini ditarik balik, atau model/enjin ditukar. Jawapan AI sebelum
+--              masa ini mungkin menyebut nilai yang tidak lagi sah.
 
 create table public.diag_web_requests (
   id uuid primary key,
@@ -28,7 +30,7 @@ create table public.diag_web_requests (
   -- clock_timestamp(): masa sebenar selepas menunggu kunci kes, bukan masa transaksi bermula.
   created_at timestamptz not null default clock_timestamp(),
   finished_at timestamptz,
-  constraint diag_web_requests_kind_check check (kind in ('analisis', 'terang', 'tutup', 'batal', 'enjin', 'bacaan')),
+  constraint diag_web_requests_kind_check check (kind in ('analisis', 'terang', 'tutup', 'batal', 'enjin', 'bacaan', 'lapuk')),
   constraint diag_web_requests_status_check check (status in ('diproses', 'siap', 'gagal')),
   constraint diag_web_requests_finished_pair check ((status = 'diproses') = (finished_at is null))
 );
@@ -88,6 +90,20 @@ as $$
       false);
 $$;
 
+-- Rekod bahawa jawapan dan penerangan AI setakat ini mungkin menyebut nilai yang tidak lagi sah.
+create or replace function public.diag_web_mark_outdated(p_case_id uuid)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+begin
+  update public.diag_web_requests set outdated = true where case_id = p_case_id and kind = 'terang';
+  insert into public.diag_web_requests (id, case_id, kind, status, finished_at)
+  values (gen_random_uuid(), p_case_id, 'lapuk', 'siap', clock_timestamp());
+end;
+$$;
+
 -- Buang nilai jangkaan langkah di atas supaya AI dan skrin tidak menggunakannya, dan tandakan penerangan
 -- kes sebagai lapuk (penerangan mungkin menyalin nilai itu). Kes yang sudah ditutup tidak disentuh.
 create or replace function public.diag_web_drop_stale_steps(p_case_id uuid)
@@ -104,10 +120,11 @@ begin
   end if;
   update public.diag_steps
   set expected = null, reference_id = null,
-      purpose = concat_ws(' ', purpose, '[Rujukan ditarik balik: abaikan nilai dalam langkah ini, semak manual.]')
+      -- Pada teks langkah sendiri, kerana skrin dan konteks AI kedua-duanya membaca teks ini.
+      test = test || ' [Rujukan ditarik balik: abaikan nilai dalam langkah ini, semak manual.]'
   where id in (select public.diag_web_stale_steps(p_case_id));
   if found then
-    update public.diag_web_requests set outdated = true where case_id = p_case_id and kind = 'terang';
+    perform public.diag_web_mark_outdated(p_case_id);
   end if;
 end;
 $$;
@@ -154,10 +171,11 @@ begin
     return 'sibuk';
   end if;
 
+  -- Sebelum baris baru dimasukkan, supaya penerangan yang baru diminta tidak turut ditandakan lapuk.
+  perform public.diag_web_drop_stale_steps(p_case_id);
   insert into public.diag_web_requests (id, case_id, profile_id, kind, input, busy_until)
   values (p_id, p_case_id, p_profile_id, p_kind, p_input,
           clock_timestamp() + make_interval(secs => greatest(coalesce(p_seconds, 200), 10)));
-  perform public.diag_web_drop_stale_steps(p_case_id);
   return 'ok';
 end;
 $$;
@@ -274,8 +292,11 @@ begin
 
   v_new := v_old;
   if p_patch ? 'car_model_id' then v_new.car_model_id := (p_patch->>'car_model_id')::uuid; end if;
-  if v_new.car_model_id is not null and v_new.car_model_id is distinct from v_old.car_model_id then
-    select concat_ws(' ', brand, model, variant) into v_new.car_desc from public.car_models where id = v_new.car_model_id;
+  if v_new.car_model_id is distinct from v_old.car_model_id then
+    -- Model dikosongkan: guna semula teks kereta pada rekod kenderaan.
+    v_new.car_desc := coalesce(
+      (select concat_ws(' ', brand, model, variant) from public.car_models where id = v_new.car_model_id),
+      (select car_model from public.vehicles where plate_no = v_old.plate_no));
   end if;
   if p_patch ? 'engine_variant' then
     v_new.engine_variant := nullif(trim(p_patch->>'engine_variant'), '');
@@ -299,9 +320,9 @@ begin
     -- Teks langkah juga boleh mengandungi nilai untuk kereta lama, walaupun tanpa rujukan.
     update public.diag_steps
     set expected = null, reference_id = null,
-        purpose = concat_ws(' ', purpose, '[Dibuat sebelum model atau enjin ditukar: abaikan nilai dalam langkah ini.]')
-    where case_id = p_case_id;
-    update public.diag_web_requests set outdated = true where case_id = p_case_id and kind = 'terang';
+        test = test || ' [Dibuat sebelum model atau enjin ditukar: abaikan nilai dalam langkah ini.]'
+    where case_id = p_case_id and test not like '%[Dibuat sebelum model atau enjin ditukar:%';
+    perform public.diag_web_mark_outdated(p_case_id);
   end if;
 
   update public.diag_cases
@@ -347,6 +368,7 @@ revoke all on function public.diag_web_request_claim(uuid, uuid, uuid, text, tex
 revoke all on function public.diag_web_save_result(uuid, uuid, uuid, uuid, text, text, text, text) from public, anon, authenticated;
 revoke all on function public.diag_web_request_finish(uuid, text, uuid) from public, anon, authenticated;
 revoke all on function public.diag_web_case_busy(uuid) from public, anon, authenticated;
+revoke all on function public.diag_web_mark_outdated(uuid) from public, anon, authenticated;
 revoke all on function public.diag_web_stale_steps(uuid) from public, anon, authenticated;
 revoke all on function public.diag_web_drop_stale_steps(uuid) from public, anon, authenticated;
 revoke all on function public.diag_web_edit_result(uuid, uuid, jsonb) from public, anon, authenticated;
@@ -355,6 +377,7 @@ grant execute on function public.diag_web_request_claim(uuid, uuid, uuid, text, 
 grant execute on function public.diag_web_save_result(uuid, uuid, uuid, uuid, text, text, text, text) to service_role;
 grant execute on function public.diag_web_request_finish(uuid, text, uuid) to service_role;
 grant execute on function public.diag_web_case_busy(uuid) to service_role;
+grant execute on function public.diag_web_mark_outdated(uuid) to service_role;
 grant execute on function public.diag_web_stale_steps(uuid) to service_role;
 grant execute on function public.diag_web_drop_stale_steps(uuid) to service_role;
 grant execute on function public.diag_web_edit_result(uuid, uuid, jsonb) to service_role;

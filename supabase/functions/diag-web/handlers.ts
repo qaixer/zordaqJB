@@ -160,6 +160,14 @@ async function assertIdle(db: SupabaseClient, caseId: string) {
   if (data === true) throw BUSY();
 }
 
+// Bila rujukan kes ini terakhir ditarik balik atau model/enjin ditukar (null = tidak pernah).
+async function outdatedSince(db: SupabaseClient, caseId: string): Promise<string | null> {
+  const { data, error } = await db.from("diag_web_requests").select("created_at").eq("case_id", caseId)
+    .eq("kind", "lapuk").order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (error) dbFail("Gagal semak rujukan lapuk", error);
+  return data?.created_at ?? null;
+}
+
 // Enjin dikira sah hanya jika orang mengisinya dalam borang. Bot menyalin varian car_models (contoh "OLD"
 // atau saiz yang salah) sebagai engine_variant, jadi nilai yang ada sahaja tidak cukup.
 async function engineConfirmed(db: SupabaseClient, c: CaseRow): Promise<boolean> {
@@ -269,7 +277,7 @@ async function listCases({ db }: Deps, body: Body) {
 
 async function getCase({ db, actor }: Deps, body: Body) {
   const c = await loadCase(db, needUuid(body, "case_id"));
-  const [job, model, steps, results, hyps, messages, cause, feedback, request, explains, stale, confirmed, unreviewed] = await Promise.all([
+  const [job, model, steps, results, hyps, messages, cause, feedback, request, explains, stale, outdatedAt, confirmed, unreviewed] = await Promise.all([
     db.from("job_cards").select("id, status, customer_complaint, mileage_km, check_in_date").eq("id", c.job_card_id)
       .maybeSingle(),
     c.car_model_id
@@ -296,6 +304,7 @@ async function getCase({ db, actor }: Deps, body: Body) {
     db.from("diag_web_requests").select("id, input, outdated, created_at, message:diag_messages!reply_message_id(content)")
       .eq("case_id", c.id).eq("kind", "terang").eq("status", "siap").order("created_at"),
     db.rpc("diag_web_stale_steps", { p_case_id: c.id }),
+    outdatedSince(db, c.id),
     engineConfirmed(db, c),
     unreviewedResults(db, c.id),
   ]);
@@ -305,13 +314,15 @@ async function getCase({ db, actor }: Deps, body: Body) {
   const latest = hyps.data?.[0]?.created_at;
   // Rujukan yang diubah, dinyahaktif atau bukan untuk kereta ini bukan lagi spec yang disahkan: sorok nilainya.
   const withdrawn = new Set<unknown>((stale.data ?? []) as string[]);
+  // Jawapan dan punca AI sebelum itu mungkin menyebut nilai lama: skrin mesti menandakannya.
+  const isOutdated = (at: string) => withdrawn.size > 0 || (outdatedAt !== null && Date.parse(at) <= Date.parse(outdatedAt));
   const shownSteps = (steps.data ?? []).map(({ reference, ...step }) => {
     const ref = (Array.isArray(reference) ? reference[0] : reference) as Record<string, unknown> | null | undefined;
     if (!ref) return { ...step, expected: null, reference: null };
     if (!withdrawn.has(step.id)) return { ...step, reference: { ...ref, verified: true } };
     return {
       ...step,
-      purpose: `${step.purpose ?? ""} [Rujukan ditarik balik: abaikan nilai dalam langkah ini, semak manual.]`.trim(),
+      test: `${step.test} [Rujukan ditarik balik: abaikan nilai dalam langkah ini, semak manual.]`,
       expected: null,
       reference: { id: ref.id, verified: false },
     };
@@ -325,7 +336,7 @@ async function getCase({ db, actor }: Deps, body: Body) {
     // Penerangan mungkin menyalin nilai jangkaan. Jika nilai itu sudah ditarik balik, jangan papar lagi.
     explanations: (explains.data ?? []).map((e) => {
       const message = (Array.isArray(e.message) ? e.message[0] : e.message) as { content: string } | null | undefined;
-      const outdated = e.outdated || withdrawn.has(e.input);
+      const outdated = e.outdated || withdrawn.size > 0;
       return {
         id: e.id,
         step_id: e.input,
@@ -336,8 +347,12 @@ async function getCase({ db, actor }: Deps, body: Body) {
     }),
     results: results.data,
     unreviewed_results: unreviewed,
-    hypotheses: (hyps.data ?? []).filter((h) => h.created_at === latest),
-    messages: (messages.data ?? []).reverse().map(({ cost_usd, ...m }) => actor.isAdmin ? { ...m, cost_usd } : m),
+    hypotheses: (hyps.data ?? []).filter((h) => h.created_at === latest).map((h) => ({ ...h, outdated: isOutdated(h.created_at) })),
+    messages: (messages.data ?? []).reverse().map(({ cost_usd, ...m }) => ({
+      ...m,
+      outdated: m.role === "assistant" && isOutdated(m.created_at),
+      ...(actor.isAdmin ? { cost_usd } : {}),
+    })),
     cause: cause.data,
     feedback: feedback.data,
     request: request.data ? requestView(request.data as RequestRow) : null,
@@ -410,10 +425,13 @@ async function updateCase({ db, actor }: Deps, body: Body) {
   const patch = casePatch(body);
   if (!Object.keys(patch).length) throw new ApiError(400, "input", "Tiada medan untuk disimpan.");
   if (patch.car_model_id) {
-    const { data, error } = await db.from("car_models").select("id").eq("id", patch.car_model_id).eq("is_active", true)
-      .maybeSingle();
+    const [current, { data, error }] = await Promise.all([
+      loadCase(db, id),
+      db.from("car_models").select("id").eq("id", patch.car_model_id).eq("is_active", true).maybeSingle(),
+    ]);
     if (error) dbFail("Gagal baca model", error);
-    if (!data) throw new ApiError(400, "input", "Model kereta tidak dijumpai atau tidak aktif.");
+    // Model yang sudah ada pada kes boleh dihantar semula walaupun kini tidak aktif.
+    if (!data && patch.car_model_id !== current.car_model_id) throw new ApiError(400, "input", "Model kereta tidak dijumpai atau tidak aktif.");
   }
   const { data, error } = await db.rpc("diag_web_case_update", {
     p_case_id: id,
@@ -579,6 +597,7 @@ async function analyse(deps: Deps, body: Body) {
       return async () => {
         const fresh = await loadCase(db, caseId);
         const meter = newMeter();
+        const outdatedAt = await outdatedSince(db, caseId);
         let result;
         try {
           result = await runAgentTurn({
@@ -594,6 +613,10 @@ async function analyse(deps: Deps, body: Body) {
             recentFull: RECENT_FULL_MESSAGES,
             technicianFacts: technicianFacts(fresh),
             citable: await citable(db, fresh),
+            engineLocked: true,
+            contextNote: outdatedAt
+              ? "[NOTA SISTEM] Rujukan atau model/enjin kes ini pernah ditukar. Jangan guna nilai jangkaan daripada jawapan lama: panggil search_reference semula."
+              : undefined,
           });
         } catch (error) {
           await logCostOnly(db, caseId, meter, describeError(error));

@@ -11,6 +11,7 @@ import {
   requestView,
   resultFlag,
   resultPatch,
+  engineVariant,
   scrub,
   technicianFacts,
   text,
@@ -84,4 +85,13 @@ Deno.test("technicianFacts dan scrub", () => {
   assertEquals(technicianFacts({ mileage_km: 85000, engine_variant: "1.8 TGDi" }), ["85000 km", "Enjin: 1.8 TGDi"]);
   assertEquals(citableText({ symptoms: "misfire", conditions: null }, [null, "jatuh ke 9.1 V"]), ["misfire", "jatuh ke 9.1 V"]);
   assertEquals(scrub("key sk-ant-abc_123 tamat"), "key sk-ant-<key> tamat");
+});
+
+Deno.test("engineVariant seragamkan saiz enjin", () => {
+  assertEquals(engineVariant("1,5 TGDi"), "1.5 TGDi");
+  assertEquals(engineVariant("1332cc CVT"), "1.3 CVT");
+  assertEquals(engineVariant("1998 cc"), "2.0");
+  assertEquals(engineVariant("EV"), "EV");
+  assertEquals(engineVariant(""), null);
+  assertThrows(() => engineVariant("JLH-3G15TD"), ApiError);
 });

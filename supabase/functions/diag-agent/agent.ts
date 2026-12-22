@@ -215,6 +215,8 @@ export type Ctx = {
   // Baris rujukan yang boleh dirujuk oleh langkah: dipulangkan search_reference giliran ini,
   // atau sudah dilekat pada langkah kes ini sebelum ini.
   refs: Map<string, RefRow>;
+  // Web UI: enjin sudah disahkan orang dalam borang, jadi AI tidak boleh menukarnya.
+  engineLocked?: boolean;
 };
 
 function refText(r: RefRow) {
@@ -262,7 +264,9 @@ async function toolUpdateCaseInfo(ctx: Ctx, input: Record<string, unknown>): Pro
   const rejected: string[] = [];
   const corpus = ctx.corpus.join("\n");
 
-  if (input.engine_variant !== undefined) {
+  if (input.engine_variant !== undefined && ctx.engineLocked) {
+    rejected.push("engine_variant (sudah disahkan dalam borang; jika salah, minta juruteknik tukar dalam borang kes)");
+  } else if (input.engine_variant !== undefined) {
     const variant = str(input.engine_variant, 120);
     let recordVariant: string | null = null;
     if (ctx.caseRow.car_model_id) {
@@ -873,6 +877,9 @@ export async function runAgentTurn(opts: {
   technicianFacts?: string[];
   // Teks lain yang nombornya boleh dipetik (simptom, nota keputusan), tetapi BUKAN bukti juruteknik menaipnya.
   citable?: string[];
+  engineLocked?: boolean;
+  // Nota sistem yang ditambah selepas konteks kes.
+  contextNote?: string;
 }): Promise<AgentResult> {
   const client = anthropicClient();
   const model = Deno.env.get("DIAG_MODEL") || "claude-sonnet-5-5";
@@ -884,6 +891,7 @@ export async function runAgentTurn(opts: {
     technicianText: "",
     meter: opts.meter,
     refs: new Map(),
+    engineLocked: opts.engineLocked,
   };
 
   const history = await loadHistory(opts.db, opts.caseRow.id, opts.userMessageId, opts.recentFull);
@@ -897,7 +905,7 @@ export async function runAgentTurn(opts: {
 
   const messages: Anthropic.Beta.BetaMessageParam[] = [
     ...history,
-    { role: "user", content: `${context}\n\n[MESEJ ${opts.actor.name}]\n${opts.userText}` },
+    { role: "user", content: `${context}${opts.contextNote ? `\n\n${opts.contextNote}` : ""}\n\n[MESEJ ${opts.actor.name}]\n${opts.userText}` },
   ];
 
   let finalText = "";
