@@ -1,4 +1,4 @@
--- Web UI diagnostik, fasa A1: satu table baru + 6 function untuk edge function diag-web.
+-- Web UI diagnostik, fasa A1: satu table baru + 8 function untuk edge function diag-web.
 -- TIADA table, trigger, policy atau function sedia ada diubah. Bot Telegram (diag-agent) tidak terjejas.
 --
 -- diag_web_requests = satu baris bagi setiap permintaan yang mengunci kes (analisis AI, penerangan
@@ -57,6 +57,61 @@ as $$
   );
 $$;
 
+-- Langkah yang rujukannya tidak lagi boleh dipercayai untuk kes ini:
+--   * rujukan dinyahaktif, belum disahkan, atau disahkan semula SELEPAS langkah disimpan (nilai mungkin
+--     sudah dibetulkan, sedangkan langkah menyimpan salinan nilai lama), ATAU
+--   * rujukan bukan untuk model dan saiz enjin kes sekarang (padanan sama seperti diag_search_reference).
+create or replace function public.diag_web_stale_steps(p_case_id uuid)
+returns setof uuid
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  select s.id
+  from public.diag_steps s
+  join public.diag_cases c on c.id = s.case_id
+  join public.diag_reference_data r on r.id = s.reference_id
+  left join public.car_models cm on cm.id = c.car_model_id
+  left join public.car_models rm on rm.id = r.car_model_id
+  cross join lateral (
+    select coalesce(public.diag_engine_cc(c.engine_variant), public.diag_engine_cc(cm.variant)) as case_cc,
+           coalesce(public.diag_engine_cc(r.engine_variant), public.diag_engine_cc(rm.variant)) as ref_cc
+  ) cc
+  where s.case_id = p_case_id
+    and not coalesce(
+      r.is_active and r.verified_by is not null and r.verified_at <= s.created_at
+      and (cc.ref_cc is null or cc.ref_cc = cc.case_cc)
+      and (rm.id = cm.id
+           or (cc.ref_cc is not null and rm.brand = cm.brand
+               and public.diag_model_family(rm.model) = public.diag_model_family(cm.model))),
+      false);
+$$;
+
+-- Buang nilai jangkaan langkah di atas supaya AI dan skrin tidak menggunakannya, dan tandakan penerangan
+-- kes sebagai lapuk (penerangan mungkin menyalin nilai itu). Kes yang sudah ditutup tidak disentuh.
+create or replace function public.diag_web_drop_stale_steps(p_case_id uuid)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+begin
+  if not exists (
+    select 1 from public.diag_cases where id = p_case_id and status in ('buka', 'menunggu_ujian')
+  ) then
+    return;
+  end if;
+  update public.diag_steps
+  set expected = null, reference_id = null,
+      purpose = concat_ws(' ', purpose, '[Rujukan ditarik balik: abaikan nilai dalam langkah ini, semak manual.]')
+  where id in (select public.diag_web_stale_steps(p_case_id));
+  if found then
+    update public.diag_web_requests set outdated = true where case_id = p_case_id and kind = 'terang';
+  end if;
+end;
+$$;
+
 -- Ambil kunci kes untuk satu permintaan web.
 -- Pulang: 'ok' (kunci diambil), 'ulangan' (id ini sudah pernah diterima untuk kes, orang dan jenis yang sama),
 --         'sibuk' (permintaan lain, atau bot Telegram, sedang memproses kes ini).
@@ -102,6 +157,7 @@ begin
   insert into public.diag_web_requests (id, case_id, profile_id, kind, input, busy_until)
   values (p_id, p_case_id, p_profile_id, p_kind, p_input,
           clock_timestamp() + make_interval(secs => greatest(coalesce(p_seconds, 200), 10)));
+  perform public.diag_web_drop_stale_steps(p_case_id);
   return 'ok';
 end;
 $$;
@@ -218,6 +274,9 @@ begin
 
   v_new := v_old;
   if p_patch ? 'car_model_id' then v_new.car_model_id := (p_patch->>'car_model_id')::uuid; end if;
+  if v_new.car_model_id is not null and v_new.car_model_id is distinct from v_old.car_model_id then
+    select concat_ws(' ', brand, model, variant) into v_new.car_desc from public.car_models where id = v_new.car_model_id;
+  end if;
   if p_patch ? 'engine_variant' then
     v_new.engine_variant := nullif(trim(p_patch->>'engine_variant'), '');
   elsif v_old.car_model_id is not null and v_new.car_model_id is distinct from v_old.car_model_id then
@@ -237,15 +296,20 @@ begin
   v_new_cc := coalesce(public.diag_engine_cc(v_new.engine_variant),
     (select public.diag_engine_cc(variant) from public.car_models where id = v_new.car_model_id));
   if v_new.car_model_id is distinct from v_old.car_model_id or v_new_cc is distinct from v_old_cc then
-    update public.diag_steps set expected = null, reference_id = null
-    where case_id = p_case_id and reference_id is not null;
+    -- Teks langkah juga boleh mengandungi nilai untuk kereta lama, walaupun tanpa rujukan.
+    update public.diag_steps
+    set expected = null, reference_id = null,
+        purpose = concat_ws(' ', purpose, '[Dibuat sebelum model atau enjin ditukar: abaikan nilai dalam langkah ini.]')
+    where case_id = p_case_id;
     update public.diag_web_requests set outdated = true where case_id = p_case_id and kind = 'terang';
   end if;
 
   update public.diag_cases
-  set car_model_id = v_new.car_model_id, engine_variant = v_new.engine_variant, mileage_km = v_new.mileage_km,
+  set car_model_id = v_new.car_model_id, car_desc = v_new.car_desc, engine_variant = v_new.engine_variant, mileage_km = v_new.mileage_km,
       symptoms = v_new.symptoms, conditions = v_new.conditions, dtcs = v_new.dtcs
   where id = p_case_id;
+  -- AI atau bot mungkin sudah menukar enjin kes tanpa membuang rujukan lama.
+  perform public.diag_web_drop_stale_steps(p_case_id);
 
   if p_patch ? 'engine_variant' and v_new.engine_variant is not null then
     insert into public.diag_web_requests (id, case_id, profile_id, kind, status, input, finished_at)
@@ -283,12 +347,16 @@ revoke all on function public.diag_web_request_claim(uuid, uuid, uuid, text, tex
 revoke all on function public.diag_web_save_result(uuid, uuid, uuid, uuid, text, text, text, text) from public, anon, authenticated;
 revoke all on function public.diag_web_request_finish(uuid, text, uuid) from public, anon, authenticated;
 revoke all on function public.diag_web_case_busy(uuid) from public, anon, authenticated;
+revoke all on function public.diag_web_stale_steps(uuid) from public, anon, authenticated;
+revoke all on function public.diag_web_drop_stale_steps(uuid) from public, anon, authenticated;
 revoke all on function public.diag_web_edit_result(uuid, uuid, jsonb) from public, anon, authenticated;
 revoke all on function public.diag_web_case_update(uuid, uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.diag_web_request_claim(uuid, uuid, uuid, text, text, integer) to service_role;
 grant execute on function public.diag_web_save_result(uuid, uuid, uuid, uuid, text, text, text, text) to service_role;
 grant execute on function public.diag_web_request_finish(uuid, text, uuid) to service_role;
 grant execute on function public.diag_web_case_busy(uuid) to service_role;
+grant execute on function public.diag_web_stale_steps(uuid) to service_role;
+grant execute on function public.diag_web_drop_stale_steps(uuid) to service_role;
 grant execute on function public.diag_web_edit_result(uuid, uuid, jsonb) to service_role;
 grant execute on function public.diag_web_case_update(uuid, uuid, jsonb) to service_role;
 

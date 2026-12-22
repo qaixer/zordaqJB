@@ -269,14 +269,14 @@ async function listCases({ db }: Deps, body: Body) {
 
 async function getCase({ db, actor }: Deps, body: Body) {
   const c = await loadCase(db, needUuid(body, "case_id"));
-  const [job, model, steps, results, hyps, messages, cause, feedback, request, explains, confirmed, unreviewed] = await Promise.all([
+  const [job, model, steps, results, hyps, messages, cause, feedback, request, explains, stale, confirmed, unreviewed] = await Promise.all([
     db.from("job_cards").select("id, status, customer_complaint, mileage_km, check_in_date").eq("id", c.job_card_id)
       .maybeSingle(),
     c.car_model_id
       ? db.from("car_models").select("id, brand, model, variant").eq("id", c.car_model_id).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
     db.from("diag_steps").select(
-      "id, step_no, test, purpose, expected, status, created_at, reference:diag_reference_data(id, item, value, unit, condition, source, verified_by, is_active)",
+      "id, step_no, test, purpose, expected, status, created_at, reference:diag_reference_data(id, item, value, unit, condition, source)",
     ).eq("case_id", c.id).order("step_no"),
     db.from("diag_test_results").select("id, step_id, value, unit, flag, note, entered_by, created_at").eq("case_id", c.id)
       .order("created_at"),
@@ -295,22 +295,26 @@ async function getCase({ db, actor }: Deps, body: Body) {
       .order("created_at", { ascending: false }).limit(1).maybeSingle(),
     db.from("diag_web_requests").select("id, input, outdated, created_at, message:diag_messages!reply_message_id(content)")
       .eq("case_id", c.id).eq("kind", "terang").eq("status", "siap").order("created_at"),
+    db.rpc("diag_web_stale_steps", { p_case_id: c.id }),
     engineConfirmed(db, c),
     unreviewedResults(db, c.id),
   ]);
-  for (const r of [job, model, steps, results, hyps, messages, cause, feedback, request, explains]) {
+  for (const r of [job, model, steps, results, hyps, messages, cause, feedback, request, explains, stale]) {
     if (r.error) dbFail("Gagal baca kes", r.error);
   }
   const latest = hyps.data?.[0]?.created_at;
-  // Rujukan yang diubah atau dinyahaktif selepas langkah disimpan bukan lagi spec yang disahkan: sorok nilainya.
-  const withdrawn = new Set<unknown>();
+  // Rujukan yang diubah, dinyahaktif atau bukan untuk kereta ini bukan lagi spec yang disahkan: sorok nilainya.
+  const withdrawn = new Set<unknown>((stale.data ?? []) as string[]);
   const shownSteps = (steps.data ?? []).map(({ reference, ...step }) => {
     const ref = (Array.isArray(reference) ? reference[0] : reference) as Record<string, unknown> | null | undefined;
     if (!ref) return { ...step, expected: null, reference: null };
-    const { verified_by, is_active, ...shown } = ref;
-    if (verified_by && is_active) return { ...step, reference: { ...shown, verified: true } };
-    withdrawn.add(step.id);
-    return { ...step, expected: null, reference: { id: ref.id, verified: false } };
+    if (!withdrawn.has(step.id)) return { ...step, reference: { ...ref, verified: true } };
+    return {
+      ...step,
+      purpose: `${step.purpose ?? ""} [Rujukan ditarik balik: abaikan nilai dalam langkah ini, semak manual.]`.trim(),
+      expected: null,
+      reference: { id: ref.id, verified: false },
+    };
   });
   return {
     case: c,
@@ -606,18 +610,10 @@ async function analyse(deps: Deps, body: Body) {
 async function explainStep(deps: Deps, body: Body) {
   const { db, actor } = deps;
   const stepId = needUuid(body, "step_id");
-  const { data: step, error } = await db.from("diag_steps").select(
-    "id, case_id, step_no, test, purpose, expected, reference:diag_reference_data(verified_by, is_active)",
-  )
-    .eq("id", stepId).maybeSingle();
+  const { data: found, error } = await db.from("diag_steps").select("case_id").eq("id", stepId).maybeSingle();
   if (error) dbFail("Gagal baca langkah", error);
-  if (!step) throw new ApiError(404, "tiada", "Langkah tidak dijumpai.");
-  const caseId = step.case_id as string;
-  const ref = (Array.isArray(step.reference) ? step.reference[0] : step.reference) as
-    | { verified_by: string | null; is_active: boolean }
-    | null
-    | undefined;
-  const expected = ref?.verified_by && ref.is_active ? step.expected : null;
+  if (!found) throw new ApiError(404, "tiada", "Langkah tidak dijumpai.");
+  const caseId = found.case_id as string;
   return await withRequest(
     deps,
     { id: needUuid(body, "request_id"), caseId, kind: "terang", input: stepId },
@@ -627,6 +623,11 @@ async function explainStep(deps: Deps, body: Body) {
       const { count, error: countError } = await db.from("diag_web_requests").select("id", { count: "exact", head: true })
         .eq("case_id", caseId).eq("kind", "terang");
       if (countError) dbFail("Gagal kira penerangan", countError);
+      // Baca langkah SELEPAS kunci diambil: kunci itu sudah membuang nilai jangkaan yang tidak sah lagi.
+      const { data: step, error: stepError } = await db.from("diag_steps")
+        .select("step_no, test, purpose, expected, reference_id").eq("id", stepId).single();
+      if (stepError) dbFail("Gagal baca langkah", stepError);
+      const expected = step.reference_id ? step.expected : null;
       if ((count ?? 0) > MAX_EXPLAINS) {
         throw new ApiError(429, "had_mesej", `Had ${MAX_EXPLAINS} penerangan untuk kes ini sudah dicapai (kawalan kos).`);
       }
