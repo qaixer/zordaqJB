@@ -12,8 +12,6 @@ export const OPEN_STATUSES = ["buka", "menunggu_ujian"];
 export const ACTIVE_STATUSES = [...OPEN_STATUSES, "menunggu_semakan"];
 export const RESULT_FLAGS = ["normal", "tak_normal", "tak_pasti"];
 export const MAX_INPUT_CHARS = 3000;
-// Penerangan langkah (Haiku) dilog dengan penanda ini supaya tidak dihantar semula kepada Sonnet.
-export const EXPLAIN_PREFIX = "[penerangan]";
 
 // Fasa A: admin (Paan) sahaja. Fasa B tambah "staff" di sini selepas Paan setuju.
 export const ALLOWED_ROLES = ["admin"];
@@ -107,21 +105,20 @@ export function casePatch(body: Body): Record<string, unknown> {
   return patch;
 }
 
-// Maklumat borang yang dikira sebagai teks juruteknik (sumber nombor dan DTC yang dibenarkan).
-export function technicianFacts(c: {
-  dtcs: string[] | null;
-  symptoms: string | null;
-  conditions: string | null;
-  mileage_km: number | null;
-  engine_variant: string | null;
-}): string[] {
+// Medan berstruktur yang dikira sebagai taipan juruteknik. Simptom dan keadaan TIDAK termasuk: AI pun
+// boleh menulis medan itu, jadi ia hanya boleh dipetik (lihat citableText), bukan bukti juruteknik mengukur.
+export function technicianFacts(c: { mileage_km: number | null; engine_variant: string | null }): string[] {
   return [
-    c.dtcs?.length ? c.dtcs.join(" ") : "",
-    c.symptoms ?? "",
-    c.conditions ?? "",
     c.mileage_km != null ? `${c.mileage_km} km` : "",
     c.engine_variant ? `Enjin: ${c.engine_variant}` : "",
   ].filter(Boolean);
+}
+
+export function citableText(
+  c: { symptoms: string | null; conditions: string | null },
+  notes: (string | null)[],
+): string[] {
+  return [c.symptoms, c.conditions, ...notes].filter((t): t is string => Boolean(t));
 }
 
 export type RequestRow = {

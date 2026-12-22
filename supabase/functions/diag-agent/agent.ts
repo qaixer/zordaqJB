@@ -292,7 +292,8 @@ async function toolUpdateCaseInfo(ctx: Ctx, input: Record<string, unknown>): Pro
   if (input.dtcs !== undefined) {
     if (!Array.isArray(input.dtcs)) rejected.push("dtcs (mesti senarai)");
     else {
-      const typedCodes = new Set(extractDtcs(ctx.technicianText));
+      // Kod yang sudah ada dalam kes (ditaip dalam chat atau diisi melalui borang web) kekal sah.
+      const typedCodes = new Set([...extractDtcs(ctx.technicianText), ...(ctx.caseRow.dtcs ?? [])]);
       const codes = input.dtcs.map((d) => str(d, 20).toUpperCase().replace(/\s/g, "")).filter(Boolean);
       const bad = codes.filter((c) => !/^[PBCU][0-9][0-9A-F]{3}$/.test(c) || !typedCodes.has(c));
       if (bad.length) rejected.push(`dtcs (${bad.join(", ")} tiada dalam mesej juruteknik atau bukan kod DTC)`);
@@ -760,7 +761,7 @@ async function loadHistory(
   db: SupabaseClient,
   caseId: string,
   excludeMessageId: string | null,
-  options: { recentFull?: number; excludePrefix?: string } = {},
+  recentFull?: number,
 ): Promise<Anthropic.MessageParam[]> {
   const { data } = await db.from("diag_messages").select("id, role, content, created_at").eq("case_id", caseId)
     .not("content", "like", `${ERROR_LOG_PREFIX}%`)
@@ -768,10 +769,7 @@ async function loadHistory(
   const rows = (data ?? []).reverse().filter((m) =>
     m.id !== excludeMessageId && m.content && (m.role === "user" || m.role === "assistant")
   );
-  const { recentFull, excludePrefix } = options;
-  const kept = rows
-    .filter((m) => !excludePrefix || !String(m.content).startsWith(excludePrefix))
-    .filter((m, i, all) => recentFull === undefined || i >= all.length - recentFull || m.role === "user");
+  const kept = rows.filter((m, i) => recentFull === undefined || i >= rows.length - recentFull || m.role === "user");
   const history = kept.map((m) => ({ role: m.role as "user" | "assistant", content: String(m.content) }));
   // Mesej pertama mesti user. Jawapan pembukaan kes tidak ada mesej user yang dilog sebelumnya.
   if (history.length && history[0].role !== "user") history.unshift({ role: "user", content: "(Kes dibuka.)" });
@@ -870,9 +868,11 @@ export async function runAgentTurn(opts: {
   deadline: number; // epoch ms
   // Pilihan untuk Web UI (diag-web). Bot Telegram tidak menghantar medan ini, jadi kelakuannya sama.
   systemPrompt?: string;
-  history?: { recentFull?: number; excludePrefix?: string };
-  // Maklumat kes yang juruteknik isi melalui borang (dikira sebagai teks yang dia taip sendiri).
+  recentFull?: number;
+  // Medan berstruktur dari borang (mileage, enjin): dikira sebagai teks yang juruteknik taip sendiri.
   technicianFacts?: string[];
+  // Teks lain yang nombornya boleh dipetik (simptom, nota keputusan), tetapi BUKAN bukti juruteknik menaipnya.
+  citable?: string[];
 }): Promise<AgentResult> {
   const client = anthropicClient();
   const model = Deno.env.get("DIAG_MODEL") || "claude-sonnet-5-5";
@@ -886,13 +886,14 @@ export async function runAgentTurn(opts: {
     refs: new Map(),
   };
 
-  const history = await loadHistory(opts.db, opts.caseRow.id, opts.userMessageId, opts.history);
+  const history = await loadHistory(opts.db, opts.caseRow.id, opts.userMessageId, opts.recentFull);
   const context = await buildCaseContext(opts.db, opts.caseRow, opts.maxMessages);
   // Mesej pembukaan (tidak dilog) bukan teks juruteknik, jadi tidak dikira sebagai sumber nombor.
   await loadAllowedSources(ctx, [
     ...(opts.userMessageId ? [opts.userText] : []),
     ...(opts.technicianFacts ?? []),
   ]);
+  ctx.corpus.push(...(opts.citable ?? []));
 
   const messages: Anthropic.Beta.BetaMessageParam[] = [
     ...history,
@@ -963,7 +964,7 @@ export async function summariseCase(opts: {
   fixDone: string;
   meter: Meter;
   deadline: number;
-  technicianFacts?: string[]; // Web UI sahaja
+  citable?: string[]; // Web UI sahaja
 }) {
   const client = anthropicClient();
   const model = Deno.env.get("DIAG_SUMMARY_MODEL") || "claude-haiku-5-5";
@@ -999,6 +1000,7 @@ export async function summariseCase(opts: {
     meter: opts.meter,
     refs: new Map(),
   };
-  await loadAllowedSources(ctx, [opts.cause, opts.fixDone, ...(opts.technicianFacts ?? [])]);
+  await loadAllowedSources(ctx, [opts.cause, opts.fixDone]);
+  ctx.corpus.push(...(opts.citable ?? []));
   return { text, flaggedSpecs: findUnsourcedSpecs(text, ctx.corpus.join("\n")) };
 }

@@ -4,6 +4,7 @@ import {
   ApiError,
   bearerToken,
   casePatch,
+  citableText,
   corsHeaders,
   jwtClaims,
   needUuid,
@@ -76,9 +77,7 @@ Deno.test("requestView: kunci luput = gagal", () => {
 });
 
 Deno.test("technicianFacts dan scrub", () => {
-  assertEquals(
-    technicianFacts({ dtcs: ["P0301"], symptoms: null, conditions: "sejuk", mileage_km: 85000, engine_variant: null }),
-    ["P0301", "sejuk", "85000 km"],
-  );
+  assertEquals(technicianFacts({ mileage_km: 85000, engine_variant: "1.8 TGDi" }), ["85000 km", "Enjin: 1.8 TGDi"]);
+  assertEquals(citableText({ symptoms: "misfire", conditions: null }, [null, "jatuh ke 9.1 V"]), ["misfire", "jatuh ke 9.1 V"]);
   assertEquals(scrub("key sk-ant-abc_123 tamat"), "key sk-ant-<key> tamat");
 });

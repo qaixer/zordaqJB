@@ -24,7 +24,7 @@ import {
   ApiError,
   type Body,
   casePatch,
-  EXPLAIN_PREFIX,
+  citableText,
   EXPLAIN_SYSTEM_PROMPT,
   MAX_INPUT_CHARS,
   needUuid,
@@ -78,17 +78,26 @@ function meterColumns(meter: Meter) {
   return { model: meter.model, tokens_in: meter.tokensIn, tokens_out: meter.tokensOut, cost_usd: meter.cost };
 }
 
-// Simpan jawapan AI bersama kos. Jika gagal, cuba rekod kos sahaja (had bajet bergantung padanya).
-async function logReply(db: SupabaseClient, caseId: string, content: string, meter: Meter): Promise<string> {
+// Simpan jawapan AI bersama kos (cuba dua kali: jawapan ini sudah dibayar). Jika tetap gagal, rekod kos
+// sahaja (had bajet bergantung padanya). Panggil di LUAR try yang merekod kos, supaya kos tidak dikira dua kali.
+async function logReply(db: SupabaseClient, caseId: string | null, content: string, meter: Meter): Promise<string> {
+  const row = { case_id: caseId, role: "assistant", content, ...meterColumns(meter) };
   try {
-    return await logMessage(db, { case_id: caseId, role: "assistant", content, ...meterColumns(meter) });
+    return await logMessage(db, row);
+  } catch (_) {
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  try {
+    return await logMessage(db, row);
   } catch (error) {
+    console.error(`Simpan jawapan gagal: ${scrub(error instanceof Error ? error.message : String(error))}`);
     await logCostOnly(db, caseId, meter, "log jawapan gagal; rekod kos sahaja");
-    throw error;
+    const saved = meter.saved.length ? ` Sudah disimpan: ${meter.saved.join(", ")}.` : "";
+    throw new ApiError(500, "simpan", `AI sudah menjawab tetapi jawapan gagal disimpan.${saved}`);
   }
 }
 
-async function logCostOnly(db: SupabaseClient, caseId: string, meter: Meter, note: string) {
+async function logCostOnly(db: SupabaseClient, caseId: string | null, meter: Meter, note: string) {
   if (!meter.cost && !meter.tokensIn) return;
   const { error } = await db.from("diag_messages").insert({
     case_id: caseId,
@@ -124,6 +133,21 @@ async function assertBudget(db: SupabaseClient) {
   if (used >= BUDGET_USD) {
     throw new ApiError(429, "bajet", `Had bajet AI bulan ini dicapai (USD ${used.toFixed(2)} daripada USD ${BUDGET_USD}).`);
   }
+}
+
+// Nota keputusan ujian ditaip dalam borang, jadi nombornya boleh dipetik oleh AI.
+async function citable(db: SupabaseClient, c: CaseRow): Promise<string[]> {
+  const { data, error } = await db.from("diag_test_results").select("note").eq("case_id", c.id).not("note", "is", null);
+  if (error) dbFail("Gagal baca nota keputusan", error);
+  return citableText(c, (data ?? []).map((r) => r.note));
+}
+
+// Analisis bekerja dengan data kes semasa ia bermula. Jangan ubah data itu di tengah jalan.
+async function assertIdle(db: SupabaseClient, caseId: string) {
+  const { data, error } = await db.from("diag_web_requests").select("id").eq("case_id", caseId).eq("status", "diproses")
+    .gt("busy_until", new Date().toISOString()).limit(1);
+  if (error) dbFail("Gagal semak kunci kes", error);
+  if (data?.length) throw new ApiError(409, "sibuk", "Kes ini sedang diproses. Tunggu sehingga siap.");
 }
 
 async function requestById(db: SupabaseClient, id: string) {
@@ -202,14 +226,14 @@ async function listCases({ db }: Deps, body: Body) {
 
 async function getCase({ db, actor }: Deps, body: Body) {
   const c = await loadCase(db, needUuid(body, "case_id"));
-  const [job, model, steps, results, hyps, messages, cause, feedback, request] = await Promise.all([
+  const [job, model, steps, results, hyps, messages, cause, feedback, request, explains] = await Promise.all([
     db.from("job_cards").select("id, status, customer_complaint, mileage_km, check_in_date").eq("id", c.job_card_id)
       .maybeSingle(),
     c.car_model_id
       ? db.from("car_models").select("id, brand, model, variant").eq("id", c.car_model_id).maybeSingle()
       : Promise.resolve({ data: null, error: null }),
     db.from("diag_steps").select(
-      "id, step_no, test, purpose, expected, status, created_at, reference:diag_reference_data(id, item, value, unit, condition, source)",
+      "id, step_no, test, purpose, expected, status, created_at, reference:diag_reference_data(id, item, value, unit, condition, source, verified_by, is_active)",
     ).eq("case_id", c.id).order("step_no"),
     db.from("diag_test_results").select("id, step_id, value, unit, flag, note, entered_by, created_at").eq("case_id", c.id)
       .order("created_at"),
@@ -225,8 +249,10 @@ async function getCase({ db, actor }: Deps, body: Body) {
     db.from("diag_web_requests")
       .select("id, kind, status, error, busy_until, created_at, finished_at, reply_message_id").eq("case_id", c.id)
       .order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    db.from("diag_web_requests").select("id, input, created_at, message:diag_messages!reply_message_id(content)")
+      .eq("case_id", c.id).eq("kind", "terang").eq("status", "siap").order("created_at"),
   ]);
-  for (const r of [job, model, steps, results, hyps, messages, cause, feedback, request]) {
+  for (const r of [job, model, steps, results, hyps, messages, cause, feedback, request, explains]) {
     if (r.error) dbFail("Gagal baca kes", r.error);
   }
   const latest = hyps.data?.[0]?.created_at;
@@ -234,7 +260,17 @@ async function getCase({ db, actor }: Deps, body: Body) {
     case: c,
     job_card: job.data,
     car_model: model.data,
-    steps: steps.data,
+    // Rujukan yang diubah atau dinyahaktif selepas langkah disimpan bukan lagi spec yang disahkan: sorok nilainya.
+    steps: (steps.data ?? []).map(({ reference, ...step }) => {
+      const ref = (Array.isArray(reference) ? reference[0] : reference) as Record<string, unknown> | null | undefined;
+      if (!ref) return { ...step, reference: null };
+      const { verified_by, is_active, ...shown } = ref;
+      return { ...step, reference: verified_by && is_active ? { ...shown, verified: true } : { id: ref.id, verified: false } };
+    }),
+    explanations: (explains.data ?? []).map((e) => {
+      const message = (Array.isArray(e.message) ? e.message[0] : e.message) as { content: string } | null | undefined;
+      return { id: e.id, step_id: e.input, content: message?.content ?? null, created_at: e.created_at };
+    }),
     results: results.data,
     hypotheses: (hyps.data ?? []).filter((h) => h.created_at === latest),
     messages: (messages.data ?? []).reverse().map(({ cost_usd, ...m }) => actor.isAdmin ? { ...m, cost_usd } : m),
@@ -315,6 +351,7 @@ async function updateCase({ db }: Deps, body: Body) {
     if (error) dbFail("Gagal baca model", error);
     if (!data) throw new ApiError(400, "input", "Model kereta tidak dijumpai atau tidak aktif.");
   }
+  await assertIdle(db, id);
   const { data, error } = await db.from("diag_cases").update(patch).eq("id", id).in("status", OPEN_STATUSES)
     .select("*").maybeSingle();
   if (error) dbFail("Gagal simpan kes", error);
@@ -349,6 +386,7 @@ async function editResult({ db, actor }: Deps, body: Body) {
     throw new ApiError(403, "akses", "Hanya orang yang mengisi atau admin boleh membetulkan keputusan ini.");
   }
   requireOpen(await loadCase(db, row.case_id));
+  await assertIdle(db, row.case_id);
   const { error } = await db.from("diag_test_results").update({
     value: text(body, "value", 500, true),
     unit: text(body, "unit", 40) || null,
@@ -366,6 +404,7 @@ async function skipStep({ db }: Deps, body: Body) {
   if (readError) dbFail("Gagal baca langkah", readError);
   if (!step) throw new ApiError(404, "tiada", "Langkah tidak dijumpai.");
   requireOpen(await loadCase(db, step.case_id));
+  await assertIdle(db, step.case_id);
   const skip = body.skip !== false;
   const { data, error } = await db.from("diag_steps").update({ status: skip ? "dilangkau" : "dicadang" }).eq("id", id)
     .eq("status", skip ? "dicadang" : "dilangkau").select("id");
@@ -457,8 +496,10 @@ async function analyse(deps: Deps, body: Body) {
     async () => {
       const c = await loadCase(db, caseId);
       requireOpen(c);
-      if (!c.car_model_id || !c.engine_variant) {
-        throw new ApiError(409, "varian", "Sahkan model kereta dan varian enjin sebelum analisis.");
+      if (!c.engine_variant) throw new ApiError(409, "varian", "Sahkan varian enjin sebelum analisis.");
+      // Kereta yang memang tiada dalam Car Model: skrin mesti minta pengesahan dan hantar no_model = true.
+      if (!c.car_model_id && body.no_model !== true) {
+        throw new ApiError(409, "model", "Pilih model kereta dulu. Tanpa model, AI tidak boleh cari data rujukan.");
       }
       if (c.message_count >= MAX_MESSAGES) {
         throw new ApiError(429, "had_mesej", `Had ${MAX_MESSAGES} mesej untuk kes ini sudah dicapai (kawalan kos).`);
@@ -485,8 +526,9 @@ async function analyse(deps: Deps, body: Body) {
             meter,
             deadline: Date.now() + TURN_BUDGET_MS,
             systemPrompt: WEB_SYSTEM_PROMPT,
-            history: { recentFull: RECENT_FULL_MESSAGES, excludePrefix: EXPLAIN_PREFIX },
+            recentFull: RECENT_FULL_MESSAGES,
             technicianFacts: technicianFacts(fresh),
+            citable: await citable(db, fresh),
           });
         } catch (error) {
           await logCostOnly(db, caseId, meter, describeError(error));
@@ -510,7 +552,7 @@ async function explainStep(deps: Deps, body: Body) {
   const caseId = step.case_id as string;
   return await withRequest(
     deps,
-    { id: needUuid(body, "request_id"), caseId, kind: "terang", input: `Langkah ${step.step_no}` },
+    { id: needUuid(body, "request_id"), caseId, kind: "terang", input: stepId },
     async () => {
       const c = await loadCase(db, caseId);
       requireOpen(c);
@@ -525,6 +567,7 @@ async function explainStep(deps: Deps, body: Body) {
       return async () => {
         const meter = newMeter();
         const model = Deno.env.get("DIAG_SUMMARY_MODEL") || "claude-haiku-5-5";
+        let reply: string;
         try {
           const client = anthropicClient();
           const context = await buildCaseContext(db, c, MAX_MESSAGES);
@@ -543,25 +586,22 @@ async function explainStep(deps: Deps, body: Body) {
             }, { timeout }));
           addUsage(meter, model, response);
           if (response.stop_reason === "refusal") throw new AgentRefusal("Penerangan ditolak oleh Claude.");
-          const reply = response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text)
+          const answer = response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text)
             .join("\n").trim();
-          if (!reply || response.stop_reason === "max_tokens") {
+          if (!answer || response.stop_reason === "max_tokens") {
             throw new ApiError(502, "ai", "Penerangan tidak lengkap. Cuba lagi.");
           }
           const ctx: Ctx = { db, caseRow: c, actor, corpus: [], technicianText: "", meter, refs: new Map() };
           await loadAllowedSources(ctx, technicianFacts(c));
-          const flagged = findUnsourcedSpecs(reply, ctx.corpus.join("\n"));
-          return await logReply(
-            db,
-            caseId,
-            `${EXPLAIN_PREFIX} Langkah ${step.step_no}\n${withFlags(reply, flagged)}`,
-            meter,
-          );
+          ctx.corpus.push(...await citable(db, c));
+          reply = withFlags(answer, findUnsourcedSpecs(answer, ctx.corpus.join("\n")));
         } catch (e) {
-          // logReply sudah merekod kos sendiri jika ia yang gagal; kos ralat lain direkod di sini.
-          if (e instanceof ApiError || e instanceof AgentRefusal) await logCostOnly(db, caseId, meter, describeError(e));
+          await logCostOnly(db, null, meter, describeError(e));
           throw e;
         }
+        // case_id kosong SENGAJA: penerangan tidak masuk history Sonnet atau perbualan bot Telegram.
+        // Kos tetap dikira dalam bajet, dan pautan ke kes ada pada diag_web_requests.reply_message_id.
+        return await logReply(db, null, reply, meter);
       };
     },
   );
@@ -592,21 +632,27 @@ async function closeCase(deps: Deps, body: Body) {
       return async () => {
         const meter = newMeter();
         try {
-          await assertBudget(db);
-          const c = await loadCase(db, caseId);
-          const summary = await summariseCase({
-            db,
-            caseRow: c,
-            actor,
-            cause,
-            fixDone,
-            meter,
-            deadline: Date.now() + TURN_BUDGET_MS,
-            technicianFacts: technicianFacts(c),
-          });
-          return await logReply(db, caseId, `Ringkasan kes:\n${withFlags(summary.text, summary.flaggedSpecs)}`, meter);
+          let reply: string;
+          try {
+            await assertBudget(db);
+            const c = await loadCase(db, caseId);
+            const summary = await summariseCase({
+              db,
+              caseRow: c,
+              actor,
+              cause,
+              fixDone,
+              meter,
+              deadline: Date.now() + TURN_BUDGET_MS,
+              citable: await citable(db, c),
+            });
+            reply = `Ringkasan kes:\n${withFlags(summary.text, summary.flaggedSpecs)}`;
+          } catch (e) {
+            await logCostOnly(db, caseId, meter, `ringkasan: ${describeError(e)}`);
+            throw e;
+          }
+          return await logReply(db, caseId, reply, meter);
         } catch (e) {
-          await logCostOnly(db, caseId, meter, `ringkasan: ${describeError(e)}`);
           throw new ApiError(502, "ringkasan", `Kes sudah ditutup, tetapi ringkasan gagal: ${describeError(e)}`);
         }
       };
