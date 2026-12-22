@@ -316,7 +316,10 @@ begin
     (select public.diag_engine_cc(variant) from public.car_models where id = v_old.car_model_id));
   v_new_cc := coalesce(public.diag_engine_cc(v_new.engine_variant),
     (select public.diag_engine_cc(variant) from public.car_models where id = v_new.car_model_id));
-  if v_new.car_model_id is distinct from v_old.car_model_id or v_new_cc is distinct from v_old_cc then
+  -- Mengisi model atau saiz buat kali pertama bukan pertukaran: rujukan yang masih sepadan dikekalkan,
+  -- dan yang tidak sepadan dibuang oleh diag_web_drop_stale_steps di bawah.
+  if (v_old.car_model_id is not null and v_new.car_model_id is distinct from v_old.car_model_id)
+     or (v_old_cc is not null and v_new_cc is distinct from v_old_cc) then
     -- Teks langkah juga boleh mengandungi nilai untuk kereta lama, walaupun tanpa rujukan.
     update public.diag_steps
     set expected = null, reference_id = null,

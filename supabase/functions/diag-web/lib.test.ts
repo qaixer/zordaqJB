@@ -91,6 +91,9 @@ Deno.test("engineVariant seragamkan saiz enjin", () => {
   assertEquals(engineVariant("1,5 TGDi"), "1.5 TGDi");
   assertEquals(engineVariant("1332cc CVT"), "1.3 CVT");
   assertEquals(engineVariant("1998 cc"), "2.0");
+  for (const v of ["1,500cc", "1.500cc", "1,498 cc", "1500CC"]) assertEquals(engineVariant(v), "1.5");
+  assertEquals(engineVariant("1.8 TGDi (JLE-4G18TDB)"), "1.8 TGDi (JLE-4G18TDB)");
+  for (const v of ["1.0.5", "1.5 atau 1.8", "11.5", "1.50"]) assertThrows(() => engineVariant(v), ApiError);
   assertEquals(engineVariant("EV"), "EV");
   assertEquals(engineVariant(""), null);
   assertThrows(() => engineVariant("JLH-3G15TD"), ApiError);

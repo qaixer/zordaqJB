@@ -94,9 +94,12 @@ export function resultPatch(body: Body): Record<string, unknown> {
 // yang mungkin salah. Jadi seragamkan "1,5" dan "1500cc", dan tolak teks tanpa saiz (kecuali kereta elektrik).
 export function engineVariant(value: string): string | null {
   if (!value) return null;
-  const variant = value.replace(/(\d),(\d)/g, "$1.$2")
+  const variant = value.replace(/\b(\d)[.,](\d{3})(?=\s*cc\b)/gi, "$1$2") // "1,500cc" -> "1500cc"
+    .replace(/(\d),(\d)/g, "$1.$2")
     .replace(/\b(\d{3,4})\s*cc\b/gi, (_, cc) => (Number(cc) / 1000).toFixed(1));
-  if (/\d\.\d/.test(variant) || /\bEV\b|elektrik|electric/i.test(variant)) return variant;
+  const sizes = variant.match(/\d[\d.]*\.\d+/g) ?? [];
+  const clean = new Set(sizes).size === 1 && /^\d\.\d$/.test(sizes[0] ?? "");
+  if (clean || (!sizes.length && /\bEV\b|elektrik|electric/i.test(variant))) return variant;
   throw new ApiError(400, "input", "Tulis saiz enjin sekali, contoh 1.5 TGDi atau 1500cc.");
 }
 
