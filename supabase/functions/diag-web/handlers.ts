@@ -143,20 +143,50 @@ async function citable(db: SupabaseClient, c: CaseRow): Promise<string[]> {
   return citableText(c, (data ?? []).map((r) => r.note));
 }
 
+const BUSY = () => new ApiError(409, "sibuk", "Kes ini sedang diproses. Tunggu sehingga siap.");
+
+// Jawapan 'ok' | 'sibuk' | 'status' daripada RPC tulis tanpa AI.
+async function requireOk(db: SupabaseClient, caseId: string, outcome: unknown) {
+  if (outcome === "ok") return;
+  if (outcome === "sibuk") throw BUSY();
+  requireOpen(await loadCase(db, caseId));
+  throw new ApiError(409, "status", "Status kes baru berubah. Cuba lagi.");
+}
+
 // Analisis bekerja dengan data kes semasa ia bermula. Jangan ubah data itu di tengah jalan.
-// Bot Telegram yang sedang memproses kes yang sama turut dikira.
 async function assertIdle(db: SupabaseClient, caseId: string) {
-  const now = new Date().toISOString();
-  const [web, bot] = await Promise.all([
-    db.from("diag_web_requests").select("id").eq("case_id", caseId).eq("status", "diproses").gt("busy_until", now).limit(1),
-    db.from("diag_telegram_sessions").select("telegram_user_id").eq("active_case_id", caseId).gt("busy_until", now)
-      .limit(1),
+  const { data, error } = await db.rpc("diag_web_case_busy", { p_case_id: caseId });
+  if (error) dbFail("Gagal semak kunci kes", error);
+  if (data === true) throw BUSY();
+}
+
+// Enjin dikira sah hanya jika orang mengisinya dalam borang. Bot menyalin varian car_models (contoh "OLD"
+// atau saiz yang salah) sebagai engine_variant, jadi nilai yang ada sahaja tidak cukup.
+async function engineConfirmed(db: SupabaseClient, c: CaseRow): Promise<boolean> {
+  if (!c.engine_variant) return false;
+  const { data, error } = await db.from("diag_web_requests").select("input").eq("case_id", c.id).eq("kind", "enjin")
+    .order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (error) dbFail("Gagal semak pengesahan enjin", error);
+  return data?.input === c.engine_variant;
+}
+
+// Bilangan bacaan yang diisi atau dibetulkan tanpa AI selepas AI terakhir membaca kes ini (web atau Telegram).
+// Bacaan yang direkod oleh AI sendiri tidak dikira.
+async function unreviewedResults(db: SupabaseClient, caseId: string): Promise<number> {
+  const [entries, web, bot] = await Promise.all([
+    db.from("diag_web_requests").select("input, created_at").eq("case_id", caseId).eq("kind", "bacaan"),
+    db.from("diag_web_requests").select("created_at").eq("case_id", caseId).eq("kind", "analisis").eq("status", "siap")
+      .order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    db.from("diag_messages").select("role, created_at").eq("case_id", caseId).not("telegram_user_id", "is", null)
+      .not("content", "like", `${ERROR_LOG_PREFIX}%`).order("created_at", { ascending: false }).limit(20),
   ]);
-  if (web.error) dbFail("Gagal semak kunci kes", web.error);
-  if (bot.error) dbFail("Gagal semak kunci kes", bot.error);
-  if (web.data?.length || bot.data?.length) {
-    throw new ApiError(409, "sibuk", "Kes ini sedang diproses. Tunggu sehingga siap.");
-  }
+  for (const r of [entries, web, bot]) if (r.error) dbFail("Gagal kira bacaan baru", r.error);
+  // Giliran bot bermula pada mesej juruteknik yang mendahului jawapan terakhir.
+  const turns = bot.data ?? [];
+  const reply = turns.findIndex((m) => m.role === "assistant");
+  const asked = reply < 0 ? undefined : turns.slice(reply).find((m) => m.role === "user");
+  const since = Math.max(0, ...[web.data?.created_at, asked?.created_at].filter(Boolean).map((t) => Date.parse(t)));
+  return new Set((entries.data ?? []).filter((e) => Date.parse(e.created_at) > since).map((e) => e.input)).size;
 }
 
 async function requestById(db: SupabaseClient, id: string) {
@@ -198,7 +228,7 @@ async function withRequest(
   });
   if (error) dbFail("Gagal ambil kunci kes", error);
   if (data === "ulangan") return { request: await requestById(db, opts.id), duplicate: true };
-  if (data !== "ok") throw new ApiError(409, "sibuk", "Kes ini sedang diproses. Tunggu sehingga siap.");
+  if (data !== "ok") throw BUSY();
 
   let work: (() => Promise<string | null>) | null;
   try {
@@ -239,7 +269,7 @@ async function listCases({ db }: Deps, body: Body) {
 
 async function getCase({ db, actor }: Deps, body: Body) {
   const c = await loadCase(db, needUuid(body, "case_id"));
-  const [job, model, steps, results, hyps, messages, cause, feedback, request, explains, lastAnalysis] = await Promise.all([
+  const [job, model, steps, results, hyps, messages, cause, feedback, request, explains, confirmed, unreviewed] = await Promise.all([
     db.from("job_cards").select("id, status, customer_complaint, mileage_km, check_in_date").eq("id", c.job_card_id)
       .maybeSingle(),
     c.car_model_id
@@ -261,38 +291,47 @@ async function getCase({ db, actor }: Deps, body: Body) {
     db.from("diag_feedback").select("id, message_id, note, reported_by").eq("case_id", c.id),
     db.from("diag_web_requests")
       .select("id, kind, status, error, busy_until, created_at, finished_at, reply_message_id").eq("case_id", c.id)
+      .in("kind", ["analisis", "terang", "tutup", "batal"])
       .order("created_at", { ascending: false }).limit(1).maybeSingle(),
-    db.from("diag_web_requests").select("id, input, created_at, message:diag_messages!reply_message_id(content)")
+    db.from("diag_web_requests").select("id, input, outdated, created_at, message:diag_messages!reply_message_id(content)")
       .eq("case_id", c.id).eq("kind", "terang").eq("status", "siap").order("created_at"),
-    db.from("diag_web_requests").select("created_at").eq("case_id", c.id).eq("kind", "analisis").eq("status", "siap")
-      .order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    engineConfirmed(db, c),
+    unreviewedResults(db, c.id),
   ]);
-  for (const r of [job, model, steps, results, hyps, messages, cause, feedback, request, explains, lastAnalysis]) {
+  for (const r of [job, model, steps, results, hyps, messages, cause, feedback, request, explains]) {
     if (r.error) dbFail("Gagal baca kes", r.error);
   }
   const latest = hyps.data?.[0]?.created_at;
+  // Rujukan yang diubah atau dinyahaktif selepas langkah disimpan bukan lagi spec yang disahkan: sorok nilainya.
+  const withdrawn = new Set<unknown>();
+  const shownSteps = (steps.data ?? []).map(({ reference, ...step }) => {
+    const ref = (Array.isArray(reference) ? reference[0] : reference) as Record<string, unknown> | null | undefined;
+    if (!ref) return { ...step, expected: null, reference: null };
+    const { verified_by, is_active, ...shown } = ref;
+    if (verified_by && is_active) return { ...step, reference: { ...shown, verified: true } };
+    withdrawn.add(step.id);
+    return { ...step, expected: null, reference: { id: ref.id, verified: false } };
+  });
   return {
     case: c,
     job_card: job.data,
     car_model: model.data,
-    // Rujukan yang diubah atau dinyahaktif selepas langkah disimpan bukan lagi spec yang disahkan: sorok nilainya.
-    steps: (steps.data ?? []).map(({ reference, ...step }) => {
-      const ref = (Array.isArray(reference) ? reference[0] : reference) as Record<string, unknown> | null | undefined;
-      if (!ref) return { ...step, expected: null, reference: null };
-      const { verified_by, is_active, ...shown } = ref;
-      return verified_by && is_active
-        ? { ...step, reference: { ...shown, verified: true } }
-        : { ...step, expected: null, reference: { id: ref.id, verified: false } };
-    }),
+    engine_confirmed: confirmed,
+    steps: shownSteps,
+    // Penerangan mungkin menyalin nilai jangkaan. Jika nilai itu sudah ditarik balik, jangan papar lagi.
     explanations: (explains.data ?? []).map((e) => {
       const message = (Array.isArray(e.message) ? e.message[0] : e.message) as { content: string } | null | undefined;
-      return { id: e.id, step_id: e.input, content: message?.content ?? null, created_at: e.created_at };
+      const outdated = e.outdated || withdrawn.has(e.input);
+      return {
+        id: e.id,
+        step_id: e.input,
+        outdated,
+        content: outdated ? null : message?.content ?? null,
+        created_at: e.created_at,
+      };
     }),
     results: results.data,
-    // Bacaan yang disimpan selepas analisis terakhir bermula belum dinilai oleh AI.
-    unreviewed_results: (results.data ?? []).filter((r) =>
-      !lastAnalysis.data || Date.parse(r.created_at) > Date.parse(lastAnalysis.data.created_at)
-    ).length,
+    unreviewed_results: unreviewed,
     hypotheses: (hyps.data ?? []).filter((h) => h.created_at === latest),
     messages: (messages.data ?? []).reverse().map(({ cost_usd, ...m }) => actor.isAdmin ? { ...m, cost_usd } : m),
     cause: cause.data,
@@ -362,7 +401,7 @@ async function openCase({ db, actor }: Deps, body: Body) {
   return { case: created, created: true };
 }
 
-async function updateCase({ db }: Deps, body: Body) {
+async function updateCase({ db, actor }: Deps, body: Body) {
   const id = needUuid(body, "case_id");
   const patch = casePatch(body);
   if (!Object.keys(patch).length) throw new ApiError(400, "input", "Tiada medan untuk disimpan.");
@@ -372,27 +411,14 @@ async function updateCase({ db }: Deps, body: Body) {
     if (error) dbFail("Gagal baca model", error);
     if (!data) throw new ApiError(400, "input", "Model kereta tidak dijumpai atau tidak aktif.");
   }
-  const before = await loadCase(db, id);
-  requireOpen(before);
-  await assertIdle(db, id);
-  const modelChanged = patch.car_model_id !== undefined && before.car_model_id !== null &&
-    patch.car_model_id !== before.car_model_id;
-  // Model lain = enjin mesti disahkan semula.
-  if (modelChanged && patch.engine_variant === undefined) patch.engine_variant = null;
-  const engineChanged = patch.engine_variant !== undefined && before.engine_variant !== null &&
-    patch.engine_variant !== before.engine_variant;
-  if (modelChanged || engineChanged) {
-    // Nilai jangkaan langkah lama datang dari rujukan model atau enjin yang salah. Buang DULU, supaya
-    // kegagalan separuh jalan tidak meninggalkan spec kereta lain pada kes ini.
-    const { error: stepError } = await db.from("diag_steps").update({ expected: null, reference_id: null })
-      .eq("case_id", id).not("reference_id", "is", null);
-    if (stepError) dbFail("Gagal kosongkan rujukan lama", stepError);
-  }
-  const { data, error } = await db.from("diag_cases").update(patch).eq("id", id).in("status", OPEN_STATUSES)
-    .select("*").maybeSingle();
+  const { data, error } = await db.rpc("diag_web_case_update", {
+    p_case_id: id,
+    p_profile_id: actor.profileId,
+    p_patch: patch,
+  });
   if (error) dbFail("Gagal simpan kes", error);
-  if (!data) requireOpen(await loadCase(db, id));
-  return { case: data };
+  await requireOk(db, id, data);
+  return { case: await loadCase(db, id) };
 }
 
 async function saveResult({ db, actor }: Deps, body: Body) {
@@ -422,10 +448,13 @@ async function editResult({ db, actor }: Deps, body: Body) {
   if (!actor.isAdmin && row.entered_by !== actor.profileId) {
     throw new ApiError(403, "akses", "Hanya orang yang mengisi atau admin boleh membetulkan keputusan ini.");
   }
-  requireOpen(await loadCase(db, row.case_id));
-  await assertIdle(db, row.case_id);
-  const { error } = await db.from("diag_test_results").update(patch).eq("id", id);
+  const { data, error } = await db.rpc("diag_web_edit_result", {
+    p_id: id,
+    p_profile_id: actor.profileId,
+    p_patch: patch,
+  });
   if (error) dbFail("Gagal simpan keputusan", error);
+  await requireOk(db, row.case_id, data);
   return { result_id: id };
 }
 
@@ -528,7 +557,7 @@ async function analyse(deps: Deps, body: Body) {
     async () => {
       const c = await loadCase(db, caseId);
       requireOpen(c);
-      if (!c.engine_variant) throw new ApiError(409, "varian", "Sahkan varian enjin sebelum analisis.");
+      if (!await engineConfirmed(db, c)) throw new ApiError(409, "varian", "Sahkan varian enjin sebelum analisis.");
       // Kereta yang memang tiada dalam Car Model: skrin mesti minta pengesahan dan hantar no_model = true.
       if (!c.car_model_id && body.no_model !== true) {
         throw new ApiError(409, "model", "Pilih model kereta dulu. Tanpa model, AI tidak boleh cari data rujukan.");

@@ -1,4 +1,4 @@
--- Web UI diagnostik, fasa A1: satu table baru + 3 function untuk edge function diag-web.
+-- Web UI diagnostik, fasa A1: satu table baru + 6 function untuk edge function diag-web.
 -- TIADA table, trigger, policy atau function sedia ada diubah. Bot Telegram (diag-agent) tidak terjejas.
 --
 -- diag_web_requests = satu baris bagi setiap permintaan yang mengunci kes (analisis AI, penerangan
@@ -7,6 +7,10 @@
 --   2) satu permintaan aktif sahaja bagi setiap kes (index unik separa).
 --   3) status disimpan, jadi skrin boleh di-refresh semasa AI masih memproses.
 --   4) rekod siapa yang hantar (diag_messages hanya ada telegram_user_id).
+-- Dua jenis lagi ialah rekod sahaja, terus 'siap' dan tidak mengunci kes:
+--   'enjin'  = varian enjin yang disahkan oleh orang dalam borang (input = teks varian).
+--   'bacaan' = bacaan yang disimpan atau dibetulkan tanpa AI (input = id diag_test_results), supaya
+--              skrin tahu bacaan mana yang belum dinilai oleh AI.
 
 create table public.diag_web_requests (
   id uuid primary key,
@@ -18,10 +22,13 @@ create table public.diag_web_requests (
   error text,
   user_message_id uuid references public.diag_messages(id) on delete set null,
   reply_message_id uuid references public.diag_messages(id) on delete set null,
-  busy_until timestamptz not null,
-  created_at timestamptz not null default now(),
+  -- Penerangan langkah yang dibuat sebelum model atau enjin kes ditukar: nilainya mungkin untuk kereta lain.
+  outdated boolean not null default false,
+  busy_until timestamptz not null default now(),
+  -- clock_timestamp(): masa sebenar selepas menunggu kunci kes, bukan masa transaksi bermula.
+  created_at timestamptz not null default clock_timestamp(),
   finished_at timestamptz,
-  constraint diag_web_requests_kind_check check (kind in ('analisis', 'terang', 'tutup', 'batal')),
+  constraint diag_web_requests_kind_check check (kind in ('analisis', 'terang', 'tutup', 'batal', 'enjin', 'bacaan')),
   constraint diag_web_requests_status_check check (status in ('diproses', 'siap', 'gagal')),
   constraint diag_web_requests_finished_pair check ((status = 'diproses') = (finished_at is null))
 );
@@ -32,6 +39,23 @@ create index diag_web_requests_case_created_idx on public.diag_web_requests (cas
 create index diag_web_requests_profile_idx on public.diag_web_requests (profile_id);
 create index diag_web_requests_user_message_idx on public.diag_web_requests (user_message_id);
 create index diag_web_requests_reply_message_idx on public.diag_web_requests (reply_message_id);
+
+-- Kes sedang diproses oleh permintaan web lain atau oleh bot Telegram? Panggil selepas baris kes dikunci.
+create or replace function public.diag_web_case_busy(p_case_id uuid)
+returns boolean
+language sql
+volatile
+security invoker
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.diag_web_requests
+    where case_id = p_case_id and status = 'diproses' and busy_until > clock_timestamp()
+  ) or exists (
+    select 1 from public.diag_telegram_sessions
+    where active_case_id = p_case_id and busy_until > clock_timestamp()
+  );
+$$;
 
 -- Ambil kunci kes untuk satu permintaan web.
 -- Pulang: 'ok' (kunci diambil), 'ulangan' (id ini sudah pernah diterima untuk kes, orang dan jenis yang sama),
@@ -69,14 +93,9 @@ begin
   -- Permintaan yang terhenti separuh jalan (kunci sudah luput) dikira gagal.
   update public.diag_web_requests
   set status = 'gagal', error = 'Proses terhenti sebelum siap.', finished_at = now()
-  where case_id = p_case_id and status = 'diproses' and busy_until < clock_timestamp();
+  where case_id = p_case_id and status = 'diproses' and busy_until <= clock_timestamp();
 
-  if exists (
-    select 1 from public.diag_web_requests where case_id = p_case_id and status = 'diproses'
-  ) or exists (
-    select 1 from public.diag_telegram_sessions
-    where active_case_id = p_case_id and busy_until > clock_timestamp()
-  ) then
+  if public.diag_web_case_busy(p_case_id) then
     return 'sibuk';
   end if;
 
@@ -136,7 +155,103 @@ begin
   if p_step_id is not null then
     update public.diag_steps set status = 'dibuat' where id = p_step_id and case_id = p_case_id;
   end if;
+  insert into public.diag_web_requests (id, case_id, profile_id, kind, status, input, finished_at)
+  values (gen_random_uuid(), p_case_id, p_profile_id, 'bacaan', 'siap', p_id::text, clock_timestamp());
   return true;
+end;
+$$;
+
+-- Betulkan satu keputusan ujian. Hanya medan yang ada dalam p_patch (value, unit, flag, note) berubah.
+-- Pulang: 'ok', 'sibuk', 'status' (kes bukan lagi terbuka).
+create or replace function public.diag_web_edit_result(p_id uuid, p_profile_id uuid, p_patch jsonb)
+returns text
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_case_id uuid;
+  v_status text;
+begin
+  select case_id into v_case_id from public.diag_test_results where id = p_id;
+  select status into v_status from public.diag_cases where id = v_case_id for update;
+  if not found then
+    raise exception 'Keputusan tidak dijumpai.';
+  end if;
+  if v_status not in ('buka', 'menunggu_ujian') then return 'status'; end if;
+  if public.diag_web_case_busy(v_case_id) then return 'sibuk'; end if;
+
+  update public.diag_test_results
+  set value = case when p_patch ? 'value' then p_patch->>'value' else value end,
+      unit = case when p_patch ? 'unit' then p_patch->>'unit' else unit end,
+      flag = case when p_patch ? 'flag' then p_patch->>'flag' else flag end,
+      note = case when p_patch ? 'note' then p_patch->>'note' else note end
+  where id = p_id;
+  insert into public.diag_web_requests (id, case_id, profile_id, kind, status, input, finished_at)
+  values (gen_random_uuid(), v_case_id, p_profile_id, 'bacaan', 'siap', p_id::text, clock_timestamp());
+  return 'ok';
+end;
+$$;
+
+-- Simpan maklumat kes dari borang. Hanya medan yang ada dalam p_patch berubah.
+-- Semakan kunci, pembuangan rujukan lama dan simpanan berlaku dalam satu transaksi, supaya analisis
+-- tidak boleh bermula di tengah pertukaran model atau enjin.
+-- Pulang: 'ok', 'sibuk', 'status' (kes bukan lagi terbuka).
+create or replace function public.diag_web_case_update(p_case_id uuid, p_profile_id uuid, p_patch jsonb)
+returns text
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_old public.diag_cases%rowtype;
+  v_new public.diag_cases%rowtype;
+  v_old_cc text;
+  v_new_cc text;
+begin
+  select * into v_old from public.diag_cases where id = p_case_id for update;
+  if not found then
+    raise exception 'Kes tidak dijumpai.';
+  end if;
+  if v_old.status not in ('buka', 'menunggu_ujian') then return 'status'; end if;
+  if public.diag_web_case_busy(p_case_id) then return 'sibuk'; end if;
+
+  v_new := v_old;
+  if p_patch ? 'car_model_id' then v_new.car_model_id := (p_patch->>'car_model_id')::uuid; end if;
+  if p_patch ? 'engine_variant' then
+    v_new.engine_variant := nullif(trim(p_patch->>'engine_variant'), '');
+  elsif v_old.car_model_id is not null and v_new.car_model_id is distinct from v_old.car_model_id then
+    v_new.engine_variant := null;  -- model lain: enjin mesti disahkan semula
+  end if;
+  if p_patch ? 'mileage_km' then v_new.mileage_km := (p_patch->>'mileage_km')::integer; end if;
+  if p_patch ? 'symptoms' then v_new.symptoms := p_patch->>'symptoms'; end if;
+  if p_patch ? 'conditions' then v_new.conditions := p_patch->>'conditions'; end if;
+  if p_patch ? 'dtcs' then
+    v_new.dtcs := array(select jsonb_array_elements_text(p_patch->'dtcs'));
+  end if;
+
+  -- Saiz enjin yang diguna oleh diag_search_reference (varian kes, jika tiada: varian car_models).
+  -- Teks enjin yang ditulis lain tetapi saiznya sama tidak membuang rujukan.
+  v_old_cc := coalesce(public.diag_engine_cc(v_old.engine_variant),
+    (select public.diag_engine_cc(variant) from public.car_models where id = v_old.car_model_id));
+  v_new_cc := coalesce(public.diag_engine_cc(v_new.engine_variant),
+    (select public.diag_engine_cc(variant) from public.car_models where id = v_new.car_model_id));
+  if v_new.car_model_id is distinct from v_old.car_model_id or v_new_cc is distinct from v_old_cc then
+    update public.diag_steps set expected = null, reference_id = null
+    where case_id = p_case_id and reference_id is not null;
+    update public.diag_web_requests set outdated = true where case_id = p_case_id and kind = 'terang';
+  end if;
+
+  update public.diag_cases
+  set car_model_id = v_new.car_model_id, engine_variant = v_new.engine_variant, mileage_km = v_new.mileage_km,
+      symptoms = v_new.symptoms, conditions = v_new.conditions, dtcs = v_new.dtcs
+  where id = p_case_id;
+
+  if p_patch ? 'engine_variant' and v_new.engine_variant is not null then
+    insert into public.diag_web_requests (id, case_id, profile_id, kind, status, input, finished_at)
+    values (gen_random_uuid(), p_case_id, p_profile_id, 'enjin', 'siap', v_new.engine_variant, clock_timestamp());
+  end if;
+  return 'ok';
 end;
 $$;
 
@@ -167,9 +282,15 @@ $$;
 revoke all on function public.diag_web_request_claim(uuid, uuid, uuid, text, text, integer) from public, anon, authenticated;
 revoke all on function public.diag_web_save_result(uuid, uuid, uuid, uuid, text, text, text, text) from public, anon, authenticated;
 revoke all on function public.diag_web_request_finish(uuid, text, uuid) from public, anon, authenticated;
+revoke all on function public.diag_web_case_busy(uuid) from public, anon, authenticated;
+revoke all on function public.diag_web_edit_result(uuid, uuid, jsonb) from public, anon, authenticated;
+revoke all on function public.diag_web_case_update(uuid, uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.diag_web_request_claim(uuid, uuid, uuid, text, text, integer) to service_role;
 grant execute on function public.diag_web_save_result(uuid, uuid, uuid, uuid, text, text, text, text) to service_role;
 grant execute on function public.diag_web_request_finish(uuid, text, uuid) to service_role;
+grant execute on function public.diag_web_case_busy(uuid) to service_role;
+grant execute on function public.diag_web_edit_result(uuid, uuid, jsonb) to service_role;
+grant execute on function public.diag_web_case_update(uuid, uuid, jsonb) to service_role;
 
 -- RLS: admin baca sahaja. Tulis hanya melalui edge function (service_role).
 alter table public.diag_web_requests enable row level security;
