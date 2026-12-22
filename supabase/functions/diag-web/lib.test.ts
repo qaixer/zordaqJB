@@ -10,6 +10,7 @@ import {
   needUuid,
   requestView,
   resultFlag,
+  resultPatch,
   scrub,
   technicianFacts,
   text,
@@ -49,6 +50,9 @@ Deno.test("pengesahan input", () => {
   assertThrows(() => text({ a: { x: 1 } }, "a", 5), ApiError);
   assertEquals(resultFlag({}), "tak_pasti");
   assertThrows(() => resultFlag({ flag: "ok" }), ApiError);
+  assertEquals(resultPatch({ value: "9.7" }), { value: "9.7" });
+  assertEquals(resultPatch({ note: "" }), { note: null });
+  assertThrows(() => resultPatch({}), ApiError);
 });
 
 Deno.test("token dan CORS", () => {

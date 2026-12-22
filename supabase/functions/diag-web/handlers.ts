@@ -33,6 +33,7 @@ import {
   type RequestRow,
   requestView,
   resultFlag,
+  resultPatch,
   scrub,
   technicianFacts,
   text,
@@ -143,11 +144,19 @@ async function citable(db: SupabaseClient, c: CaseRow): Promise<string[]> {
 }
 
 // Analisis bekerja dengan data kes semasa ia bermula. Jangan ubah data itu di tengah jalan.
+// Bot Telegram yang sedang memproses kes yang sama turut dikira.
 async function assertIdle(db: SupabaseClient, caseId: string) {
-  const { data, error } = await db.from("diag_web_requests").select("id").eq("case_id", caseId).eq("status", "diproses")
-    .gt("busy_until", new Date().toISOString()).limit(1);
-  if (error) dbFail("Gagal semak kunci kes", error);
-  if (data?.length) throw new ApiError(409, "sibuk", "Kes ini sedang diproses. Tunggu sehingga siap.");
+  const now = new Date().toISOString();
+  const [web, bot] = await Promise.all([
+    db.from("diag_web_requests").select("id").eq("case_id", caseId).eq("status", "diproses").gt("busy_until", now).limit(1),
+    db.from("diag_telegram_sessions").select("telegram_user_id").eq("active_case_id", caseId).gt("busy_until", now)
+      .limit(1),
+  ]);
+  if (web.error) dbFail("Gagal semak kunci kes", web.error);
+  if (bot.error) dbFail("Gagal semak kunci kes", bot.error);
+  if (web.data?.length || bot.data?.length) {
+    throw new ApiError(409, "sibuk", "Kes ini sedang diproses. Tunggu sehingga siap.");
+  }
 }
 
 async function requestById(db: SupabaseClient, id: string) {
@@ -158,13 +167,17 @@ async function requestById(db: SupabaseClient, id: string) {
 }
 
 async function finish(db: SupabaseClient, id: string, error: string | null, replyId: string | null = null) {
-  const { error: dbError } = await db.rpc("diag_web_request_finish", {
-    p_id: id,
-    p_error: error,
-    p_reply_message_id: replyId,
-  });
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const { error: dbError } = await db.rpc("diag_web_request_finish", {
+      p_id: id,
+      p_error: error,
+      p_reply_message_id: replyId,
+    });
+    if (!dbError) return;
+    console.error(`Tamatkan permintaan gagal (cubaan ${attempt}): ${dbError.message}`);
+    if (attempt < 3) await new Promise((r) => setTimeout(r, 500 * attempt));
+  }
   // Jangan gagal di sini: kunci akan luput sendiri selepas LOCK_SECONDS.
-  if (dbError) console.error(`Tamatkan permintaan gagal: ${dbError.message}`);
 }
 
 // Ambil kunci kes, jalankan `start` sebelum membalas, kemudian kerja panjang (jika ada) di latar.
@@ -226,7 +239,7 @@ async function listCases({ db }: Deps, body: Body) {
 
 async function getCase({ db, actor }: Deps, body: Body) {
   const c = await loadCase(db, needUuid(body, "case_id"));
-  const [job, model, steps, results, hyps, messages, cause, feedback, request, explains] = await Promise.all([
+  const [job, model, steps, results, hyps, messages, cause, feedback, request, explains, lastAnalysis] = await Promise.all([
     db.from("job_cards").select("id, status, customer_complaint, mileage_km, check_in_date").eq("id", c.job_card_id)
       .maybeSingle(),
     c.car_model_id
@@ -251,8 +264,10 @@ async function getCase({ db, actor }: Deps, body: Body) {
       .order("created_at", { ascending: false }).limit(1).maybeSingle(),
     db.from("diag_web_requests").select("id, input, created_at, message:diag_messages!reply_message_id(content)")
       .eq("case_id", c.id).eq("kind", "terang").eq("status", "siap").order("created_at"),
+    db.from("diag_web_requests").select("created_at").eq("case_id", c.id).eq("kind", "analisis").eq("status", "siap")
+      .order("created_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
-  for (const r of [job, model, steps, results, hyps, messages, cause, feedback, request, explains]) {
+  for (const r of [job, model, steps, results, hyps, messages, cause, feedback, request, explains, lastAnalysis]) {
     if (r.error) dbFail("Gagal baca kes", r.error);
   }
   const latest = hyps.data?.[0]?.created_at;
@@ -263,15 +278,21 @@ async function getCase({ db, actor }: Deps, body: Body) {
     // Rujukan yang diubah atau dinyahaktif selepas langkah disimpan bukan lagi spec yang disahkan: sorok nilainya.
     steps: (steps.data ?? []).map(({ reference, ...step }) => {
       const ref = (Array.isArray(reference) ? reference[0] : reference) as Record<string, unknown> | null | undefined;
-      if (!ref) return { ...step, reference: null };
+      if (!ref) return { ...step, expected: null, reference: null };
       const { verified_by, is_active, ...shown } = ref;
-      return { ...step, reference: verified_by && is_active ? { ...shown, verified: true } : { id: ref.id, verified: false } };
+      return verified_by && is_active
+        ? { ...step, reference: { ...shown, verified: true } }
+        : { ...step, expected: null, reference: { id: ref.id, verified: false } };
     }),
     explanations: (explains.data ?? []).map((e) => {
       const message = (Array.isArray(e.message) ? e.message[0] : e.message) as { content: string } | null | undefined;
       return { id: e.id, step_id: e.input, content: message?.content ?? null, created_at: e.created_at };
     }),
     results: results.data,
+    // Bacaan yang disimpan selepas analisis terakhir bermula belum dinilai oleh AI.
+    unreviewed_results: (results.data ?? []).filter((r) =>
+      !lastAnalysis.data || Date.parse(r.created_at) > Date.parse(lastAnalysis.data.created_at)
+    ).length,
     hypotheses: (hyps.data ?? []).filter((h) => h.created_at === latest),
     messages: (messages.data ?? []).reverse().map(({ cost_usd, ...m }) => actor.isAdmin ? { ...m, cost_usd } : m),
     cause: cause.data,
@@ -351,7 +372,22 @@ async function updateCase({ db }: Deps, body: Body) {
     if (error) dbFail("Gagal baca model", error);
     if (!data) throw new ApiError(400, "input", "Model kereta tidak dijumpai atau tidak aktif.");
   }
+  const before = await loadCase(db, id);
+  requireOpen(before);
   await assertIdle(db, id);
+  const modelChanged = patch.car_model_id !== undefined && before.car_model_id !== null &&
+    patch.car_model_id !== before.car_model_id;
+  // Model lain = enjin mesti disahkan semula.
+  if (modelChanged && patch.engine_variant === undefined) patch.engine_variant = null;
+  const engineChanged = patch.engine_variant !== undefined && before.engine_variant !== null &&
+    patch.engine_variant !== before.engine_variant;
+  if (modelChanged || engineChanged) {
+    // Nilai jangkaan langkah lama datang dari rujukan model atau enjin yang salah. Buang DULU, supaya
+    // kegagalan separuh jalan tidak meninggalkan spec kereta lain pada kes ini.
+    const { error: stepError } = await db.from("diag_steps").update({ expected: null, reference_id: null })
+      .eq("case_id", id).not("reference_id", "is", null);
+    if (stepError) dbFail("Gagal kosongkan rujukan lama", stepError);
+  }
   const { data, error } = await db.from("diag_cases").update(patch).eq("id", id).in("status", OPEN_STATUSES)
     .select("*").maybeSingle();
   if (error) dbFail("Gagal simpan kes", error);
@@ -377,6 +413,7 @@ async function saveResult({ db, actor }: Deps, body: Body) {
 
 // Betulkan bacaan yang tersalah taip. Pemilik bacaan atau admin, semasa kes masih terbuka.
 async function editResult({ db, actor }: Deps, body: Body) {
+  const patch = resultPatch(body);
   const id = needUuid(body, "result_id");
   const { data: row, error: readError } = await db.from("diag_test_results").select("id, case_id, entered_by")
     .eq("id", id).maybeSingle();
@@ -387,12 +424,7 @@ async function editResult({ db, actor }: Deps, body: Body) {
   }
   requireOpen(await loadCase(db, row.case_id));
   await assertIdle(db, row.case_id);
-  const { error } = await db.from("diag_test_results").update({
-    value: text(body, "value", 500, true),
-    unit: text(body, "unit", 40) || null,
-    flag: resultFlag(body),
-    note: text(body, "note", 1000) || null,
-  }).eq("id", id);
+  const { error } = await db.from("diag_test_results").update(patch).eq("id", id);
   if (error) dbFail("Gagal simpan keputusan", error);
   return { result_id: id };
 }
@@ -545,11 +577,18 @@ async function analyse(deps: Deps, body: Body) {
 async function explainStep(deps: Deps, body: Body) {
   const { db, actor } = deps;
   const stepId = needUuid(body, "step_id");
-  const { data: step, error } = await db.from("diag_steps").select("id, case_id, step_no, test, purpose, expected")
+  const { data: step, error } = await db.from("diag_steps").select(
+    "id, case_id, step_no, test, purpose, expected, reference:diag_reference_data(verified_by, is_active)",
+  )
     .eq("id", stepId).maybeSingle();
   if (error) dbFail("Gagal baca langkah", error);
   if (!step) throw new ApiError(404, "tiada", "Langkah tidak dijumpai.");
   const caseId = step.case_id as string;
+  const ref = (Array.isArray(step.reference) ? step.reference[0] : step.reference) as
+    | { verified_by: string | null; is_active: boolean }
+    | null
+    | undefined;
+  const expected = ref?.verified_by && ref.is_active ? step.expected : null;
   return await withRequest(
     deps,
     { id: needUuid(body, "request_id"), caseId, kind: "terang", input: stepId },
@@ -580,7 +619,7 @@ async function explainStep(deps: Deps, body: Body) {
               messages: [{
                 role: "user",
                 content: `${context}\n\nTerangkan langkah ${step.step_no}: ${step.test}\nTujuan: ${step.purpose}\nNilai jangkaan: ${
-                  step.expected ?? "tiada dalam rujukan"
+                  expected ?? "tiada dalam rujukan, abaikan nilai jangkaan dalam konteks"
                 }`,
               }],
             }, { timeout }));

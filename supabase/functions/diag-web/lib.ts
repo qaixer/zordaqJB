@@ -79,6 +79,17 @@ export function resultFlag(body: Body): string {
   return String(flag);
 }
 
+// Pembetulan keputusan ujian: hanya medan yang dihantar akan berubah.
+export function resultPatch(body: Body): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  if (body.value !== undefined) patch.value = text(body, "value", 500, true);
+  if (body.unit !== undefined) patch.unit = text(body, "unit", 40) || null;
+  if (body.flag !== undefined) patch.flag = resultFlag(body);
+  if (body.note !== undefined) patch.note = text(body, "note", 1000) || null;
+  if (!Object.keys(patch).length) throw new ApiError(400, "input", "Tiada medan untuk disimpan.");
+  return patch;
+}
+
 // Medan kes yang boleh diisi dari borang. Hanya medan yang dihantar akan berubah.
 export function casePatch(body: Body): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
