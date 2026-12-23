@@ -217,6 +217,8 @@ payroll_company.work_end                ──(workshop baca)──► senarai "
 | `src/components/ServiceScheduleEditor.jsx` | Tab Edit gaya ProCare: Brand → Model → Variant → Mileage, tambah/edit/susun/padam item, tambah/padam mileage |
 | `src/components/DiagReferencePage.jsx` | Menu "Diagnostic Reference" (admin sahaja): senarai + tapis (model, kategori, status), tambah, edit (RPC `diag_reference_save`), import CSV (masuk belum disahkan), Verify (RPC `diag_reference_verify`, berasingan dari edit), Deactivate/Reactivate (reactivate kosongkan pengesahan) `diag_reference_data` |
 | `src/lib/diagReference.js` | Payload, status, tapisan, parse CSV data rujukan (padan car_models, kesan pendua) — ada test |
+| `src/components/diag/*` | Skrin Web UI diagnostik (fasa A2, admin sahaja): butang "AI diagnosis" dalam detail job card → senarai kes, chat, maklumat kes, langkah ujian + borang bacaan, punca, tutup/batal/sahkan/buka semula. Semua baca/tulis melalui edge function `diag-web`, tiada akses table terus. Draf disimpan dalam localStorage |
+| `src/lib/diagApi.js`, `src/lib/diagWeb.js` | Panggilan `diag-web` dan fungsi tulen skrin diagnostik (patch maklumat kes, id permintaan) — `diagWeb.js` ada test |
 | `src/components/OAuthConsentPage.jsx` + `src/lib/oauthConsent.js` | Halaman consent `/oauth/consent` (Allow/Deny connector Claude/ChatGPT, guna `supabase.auth.oauth.*`). Staff login dulu, URL kekal — ada test |
 | `src/components/CarModelPicker.jsx`, `ConfirmDialog.jsx` | Dropdown "Model kereta (disahkan)" + tambah model baru; dialog pengesahan dalam app |
 | `src/lib/geo.js`, `date.js`, `csv.js` | Jarak GPS, tarikh MYT, eksport CSV |
