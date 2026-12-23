@@ -7,6 +7,10 @@ verify_jwt = false
 [functions.diag-agent]
 verify_jwt = false
 
+# Web UI diagnostik: login wajib (JWT disahkan gateway, kemudian function semak profil dan role).
+[functions.diag-web]
+verify_jwt = true
+
 [functions.telegram-screenshot-agent]
 verify_jwt = false
 

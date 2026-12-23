@@ -42,7 +42,7 @@ export function newMeter(model = ""): Meter {
   return { model, tokensIn: 0, tokensOut: 0, cost: 0, saved: [] };
 }
 
-function addUsage(meter: Meter, requestedModel: string, response: { model?: string; usage: unknown }) {
+export function addUsage(meter: Meter, requestedModel: string, response: { model?: string; usage: unknown }) {
   const served = response.model || requestedModel;
   const r = responseCost(requestedModel, served, response.usage as Parameters<typeof responseCost>[2]);
   meter.model = served;
@@ -203,7 +203,7 @@ type ToolOutcome = { content: string; isError?: boolean };
 
 type RefRow = { id: string; value: string; unit: string | null; condition: string | null };
 
-type Ctx = {
+export type Ctx = {
   db: SupabaseClient;
   caseRow: CaseRow;
   actor: Actor;
@@ -215,6 +215,8 @@ type Ctx = {
   // Baris rujukan yang boleh dirujuk oleh langkah: dipulangkan search_reference giliran ini,
   // atau sudah dilekat pada langkah kes ini sebelum ini.
   refs: Map<string, RefRow>;
+  // Web UI: enjin sudah disahkan orang dalam borang, jadi AI tidak boleh menukarnya.
+  engineLocked?: boolean;
 };
 
 function refText(r: RefRow) {
@@ -262,7 +264,9 @@ async function toolUpdateCaseInfo(ctx: Ctx, input: Record<string, unknown>): Pro
   const rejected: string[] = [];
   const corpus = ctx.corpus.join("\n");
 
-  if (input.engine_variant !== undefined) {
+  if (input.engine_variant !== undefined && ctx.engineLocked) {
+    rejected.push("engine_variant (sudah disahkan dalam borang; jika salah, minta juruteknik tukar dalam borang kes)");
+  } else if (input.engine_variant !== undefined) {
     const variant = str(input.engine_variant, 120);
     let recordVariant: string | null = null;
     if (ctx.caseRow.car_model_id) {
@@ -292,7 +296,8 @@ async function toolUpdateCaseInfo(ctx: Ctx, input: Record<string, unknown>): Pro
   if (input.dtcs !== undefined) {
     if (!Array.isArray(input.dtcs)) rejected.push("dtcs (mesti senarai)");
     else {
-      const typedCodes = new Set(extractDtcs(ctx.technicianText));
+      // Kod yang sudah ada dalam kes (ditaip dalam chat atau diisi melalui borang web) kekal sah.
+      const typedCodes = new Set([...extractDtcs(ctx.technicianText), ...(ctx.caseRow.dtcs ?? [])]);
       const codes = input.dtcs.map((d) => str(d, 20).toUpperCase().replace(/\s/g, "")).filter(Boolean);
       const bad = codes.filter((c) => !/^[PBCU][0-9][0-9A-F]{3}$/.test(c) || !typedCodes.has(c));
       if (bad.length) rejected.push(`dtcs (${bad.join(", ")} tiada dalam mesej juruteknik atau bukan kod DTC)`);
@@ -754,10 +759,13 @@ export async function buildCaseContext(db: SupabaseClient, caseRow: CaseRow, max
 // Rekod ralat yang dilog (untuk kos) bermula dengan penanda ini dan tidak dihantar semula kepada model.
 export const ERROR_LOG_PREFIX = "[ralat]";
 
+// recentFull (Web UI sahaja): hanya N mesej terakhir dihantar penuh; sebelum itu, mesej juruteknik sahaja
+// (jawapan lama AI dibuang untuk jimat token; langkah, keputusan dan punca sudah ada dalam konteks kes).
 async function loadHistory(
   db: SupabaseClient,
   caseId: string,
   excludeMessageId: string | null,
+  recentFull?: number,
 ): Promise<Anthropic.MessageParam[]> {
   const { data } = await db.from("diag_messages").select("id, role, content, created_at").eq("case_id", caseId)
     .not("content", "like", `${ERROR_LOG_PREFIX}%`)
@@ -765,7 +773,8 @@ async function loadHistory(
   const rows = (data ?? []).reverse().filter((m) =>
     m.id !== excludeMessageId && m.content && (m.role === "user" || m.role === "assistant")
   );
-  const history = rows.map((m) => ({ role: m.role as "user" | "assistant", content: String(m.content) }));
+  const kept = rows.filter((m, i) => recentFull === undefined || i >= rows.length - recentFull || m.role === "user");
+  const history = kept.map((m) => ({ role: m.role as "user" | "assistant", content: String(m.content) }));
   // Mesej pertama mesti user. Jawapan pembukaan kes tidak ada mesej user yang dilog sebelumnya.
   if (history.length && history[0].role !== "user") history.unshift({ role: "user", content: "(Kes dibuka.)" });
   return history;
@@ -774,7 +783,7 @@ async function loadHistory(
 // Sumber nombor yang dibenarkan dari pangkalan data: SEMUA mesej juruteknik kes ini (tanpa had
 // history), keputusan ujian (sudah disemak ada dalam mesej juruteknik), dan nilai baris rujukan
 // yang dilekat pada langkah kes ini.
-async function loadAllowedSources(ctx: Ctx, extraTechnicianText: string[]) {
+export async function loadAllowedSources(ctx: Ctx, extraTechnicianText: string[]) {
   const [{ data: userRows }, { data: results }, { data: steps }] = await Promise.all([
     ctx.db.from("diag_messages").select("content").eq("case_id", ctx.caseRow.id).eq("role", "user"),
     ctx.db.from("diag_test_results").select("value, unit").eq("case_id", ctx.caseRow.id),
@@ -812,7 +821,7 @@ async function loadAllowedSources(ctx: Ctx, extraTechnicianText: string[]) {
 
 export class AgentRefusal extends Error {}
 
-function anthropicClient() {
+export function anthropicClient() {
   const apiKey = Deno.env.get("DIAG_ANTHROPIC_API_KEY") ?? "";
   if (!apiKey) throw new Error("Secret DIAG_ANTHROPIC_API_KEY belum diset.");
   // Tiada cubaan semula automatik SDK: cubaan semula dibuat di bawah, hanya jika masa giliran cukup.
@@ -831,7 +840,7 @@ function retryable(error: unknown) {
 }
 
 // Satu panggilan Claude dengan had masa ikut deadline giliran, dan satu cubaan semula jika masa cukup.
-async function withDeadline<T>(deadline: number, call: (timeout: number) => Promise<T>): Promise<T> {
+export async function withDeadline<T>(deadline: number, call: (timeout: number) => Promise<T>): Promise<T> {
   for (let attempt = 0;; attempt++) {
     const remaining = deadline - Date.now();
     if (remaining < 10_000) throw new AgentTimeout("Masa proses tamat sebelum jawapan siap.");
@@ -861,6 +870,16 @@ export async function runAgentTurn(opts: {
   maxMessages: number;
   meter: Meter;
   deadline: number; // epoch ms
+  // Pilihan untuk Web UI (diag-web). Bot Telegram tidak menghantar medan ini, jadi kelakuannya sama.
+  systemPrompt?: string;
+  recentFull?: number;
+  // Medan berstruktur dari borang (mileage, enjin): dikira sebagai teks yang juruteknik taip sendiri.
+  technicianFacts?: string[];
+  // Teks lain yang nombornya boleh dipetik (simptom, nota keputusan), tetapi BUKAN bukti juruteknik menaipnya.
+  citable?: string[];
+  engineLocked?: boolean;
+  // Nota sistem yang ditambah selepas konteks kes.
+  contextNote?: string;
 }): Promise<AgentResult> {
   const client = anthropicClient();
   const model = Deno.env.get("DIAG_MODEL") || "claude-sonnet-5-5";
@@ -872,16 +891,21 @@ export async function runAgentTurn(opts: {
     technicianText: "",
     meter: opts.meter,
     refs: new Map(),
+    engineLocked: opts.engineLocked,
   };
 
-  const history = await loadHistory(opts.db, opts.caseRow.id, opts.userMessageId);
+  const history = await loadHistory(opts.db, opts.caseRow.id, opts.userMessageId, opts.recentFull);
   const context = await buildCaseContext(opts.db, opts.caseRow, opts.maxMessages);
   // Mesej pembukaan (tidak dilog) bukan teks juruteknik, jadi tidak dikira sebagai sumber nombor.
-  await loadAllowedSources(ctx, opts.userMessageId ? [opts.userText] : []);
+  await loadAllowedSources(ctx, [
+    ...(opts.userMessageId ? [opts.userText] : []),
+    ...(opts.technicianFacts ?? []),
+  ]);
+  ctx.corpus.push(...(opts.citable ?? []));
 
   const messages: Anthropic.Beta.BetaMessageParam[] = [
     ...history,
-    { role: "user", content: `${context}\n\n[MESEJ ${opts.actor.name}]\n${opts.userText}` },
+    { role: "user", content: `${context}${opts.contextNote ? `\n\n${opts.contextNote}` : ""}\n\n[MESEJ ${opts.actor.name}]\n${opts.userText}` },
   ];
 
   let finalText = "";
@@ -894,7 +918,7 @@ export async function runAgentTurn(opts: {
         max_tokens: 6000,
         betas: ["server-side-fallback-2026-07-01"],
         fallbacks: "default",
-        system: [{ type: "text", text: DIAG_SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
+        system: [{ type: "text", text: opts.systemPrompt ?? DIAG_SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
         tools: TOOLS,
         tool_choice: lastRound ? { type: "none" } : { type: "auto" },
         output_config: { effort: "medium" },
@@ -948,6 +972,7 @@ export async function summariseCase(opts: {
   fixDone: string;
   meter: Meter;
   deadline: number;
+  citable?: string[]; // Web UI sahaja
 }) {
   const client = anthropicClient();
   const model = Deno.env.get("DIAG_SUMMARY_MODEL") || "claude-haiku-5-5";
@@ -984,5 +1009,6 @@ export async function summariseCase(opts: {
     refs: new Map(),
   };
   await loadAllowedSources(ctx, [opts.cause, opts.fixDone]);
+  ctx.corpus.push(...(opts.citable ?? []));
   return { text, flaggedSpecs: findUnsourcedSpecs(text, ctx.corpus.join("\n")) };
 }
