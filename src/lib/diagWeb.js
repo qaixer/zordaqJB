@@ -60,10 +60,11 @@ export function casePatch(item, draft = {}, engineConfirmed = false) {
     if (raw && !/^\d{1,7}$/.test(raw)) return { error: 'Mileage must be a whole number in km.' }
     if (raw !== saved.mileage_km) patch.mileage_km = raw ? Number(raw) : null
   }
-  // Enjin dihantar juga bila belum disahkan orang (nilai sama pun), dan bila model ditukar
-  // (server mengosongkan enjin jika model berubah tanpa enjin).
+  // Enjin dihantar juga bila belum disahkan orang (nilai sama pun). KECUALI bila model ditukar: enjin lama
+  // tidak boleh disahkan untuk kereta lain, server akan mengosongkannya.
+  const swapped = Boolean(item.car_model_id) && 'car_model_id' in patch
   const engine = String(draft.engine_variant ?? saved.engine_variant).trim()
-  if (changed('engine_variant') || (engine && (!engineConfirmed || 'car_model_id' in patch))) {
+  if (changed('engine_variant') || (engine && !engineConfirmed && !swapped)) {
     patch.engine_variant = engine
   }
   return { patch }

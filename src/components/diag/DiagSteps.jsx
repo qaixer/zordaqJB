@@ -22,7 +22,7 @@ function Result({ result, open, draft, setDraft, onEdit, working, processing }) 
   const slot = `edit:${result.id}`
   const form = draft[slot]
   const flag = RESULT_FLAG[result.flag] || RESULT_FLAG.tak_pasti
-  if (form) {
+  if (form && open) {
     return <ResultForm form={form} disabled={Boolean(working) || processing} onChange={(value) => setDraft(slot, value)} onCancel={() => setDraft(slot, undefined)} onSave={() => onEdit(result.id, form, slot)} />
   }
   return <div className="flex min-w-0 items-start gap-2 rounded-xl bg-white/5 p-2.5 text-sm">

@@ -5,7 +5,7 @@ import { carModelName, groupCarModels } from '../../lib/carModels'
 
 export function CaseInfo({ data, carModels, draft, setDraft, open, processing, working, onSave }) {
   const item = data.case
-  const fields = draft.info || {}
+  const fields = (open && draft.info) || {}
   const form = { ...caseFormValues(item), ...fields }
   const set = (key) => (event) => setDraft('info', { ...fields, [key]: event.target.value })
   const disabled = !open

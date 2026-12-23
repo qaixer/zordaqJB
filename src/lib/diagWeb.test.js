@@ -21,8 +21,11 @@ test('casePatch: enjin disahkan walaupun nilai tidak berubah', () => {
   assert.deepEqual(casePatch({ ...item, engine_variant: null }, {}, false), { patch: {} })
 })
 
-test('casePatch: tukar model hantar enjin sekali', () => {
-  assert.deepEqual(casePatch(item, { car_model_id: 'm2' }, true), { patch: { car_model_id: 'm2', engine_variant: '1.5 TGDi' } })
+test('casePatch: tukar model tidak mengesahkan enjin lama', () => {
+  assert.deepEqual(casePatch(item, { car_model_id: 'm2' }, true), { patch: { car_model_id: 'm2' } })
+  assert.deepEqual(casePatch(item, { car_model_id: 'm2' }, false), { patch: { car_model_id: 'm2' } })
+  assert.deepEqual(casePatch(item, { car_model_id: 'm2', engine_variant: '2.0' }, true), { patch: { car_model_id: 'm2', engine_variant: '2.0' } })
+  assert.deepEqual(casePatch({ ...item, car_model_id: null }, { car_model_id: 'm2' }, false), { patch: { car_model_id: 'm2', engine_variant: '1.5 TGDi' } })
 })
 
 test('casePatch: input salah ditolak', () => {

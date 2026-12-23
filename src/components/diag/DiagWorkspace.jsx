@@ -47,6 +47,15 @@ function CaseView({ caseId, carModels, isAdmin, onUsage }) {
     return () => { cancelled = true; clearTimeout(timer) }
   }, [processing, request?.id, poll, load, onUsage])
 
+  // Bacaan yang sudah sampai ke server walaupun jawapannya hilang: buang borang supaya tidak diisi dua kali.
+  useEffect(() => {
+    for (const [name, value] of Object.entries(draft)) {
+      if (!name.startsWith('pending:result:') || !data?.results.some((result) => result.id === value.id)) continue
+      setDraft(name.slice('pending:'.length), undefined)
+      setDraft(name, undefined)
+    }
+  }, [data, draft])
+
   async function act(name, work) {
     setWorking(name)
     setError('')
@@ -64,7 +73,8 @@ function CaseView({ caseId, carModels, isAdmin, onUsage }) {
 
   // Permintaan yang mengunci kes: id dikekalkan sehingga server memberi jawapan muktamad.
   async function send(slot, action, params) {
-    const pending = pendingRequest(draft[`pending:${slot}`], JSON.stringify(params), () => crypto.randomUUID())
+    // data.request?.id berubah sebaik server menerima permintaan, jadi tindakan baru selepas itu dapat id baru.
+    const pending = pendingRequest(draft[`pending:${slot}`], JSON.stringify([params, data.request?.id]), () => crypto.randomUUID())
     setDraft(`pending:${slot}`, pending)
     try {
       const reply = await callDiag(action, { ...params, request_id: pending.id })
@@ -109,13 +119,14 @@ function CaseView({ caseId, carModels, isAdmin, onUsage }) {
       setDraft('info', undefined)
     })
     if (data.steps.length && discardsReferences(item, patch)) {
-      return setConfirm({ title: 'Change model or engine?', message: 'Reference values on the existing test steps will be removed and earlier AI replies will be marked outdated.', label: 'Change', run })
+      return setConfirm({ title: 'Change model or engine?', message: 'Reference values on the existing test steps will be removed, earlier AI replies will be marked outdated, and you may need to confirm the engine again.', label: 'Change', run })
     }
     return run()
   }
 
   const saveResult = (stepId, form, slot) => act('result', async () => {
-    const pending = pendingRequest(draft[`pending:${slot}`], JSON.stringify(form), () => crypto.randomUUID())
+    const saved = data.results.filter((result) => (result.step_id || null) === stepId).map((result) => result.id)
+    const pending = pendingRequest(draft[`pending:${slot}`], JSON.stringify([form, saved]), () => crypto.randomUUID())
     setDraft(`pending:${slot}`, pending)
     try {
       await callDiag('save_result', { case_id: caseId, result_id: pending.id, step_id: stepId, ...form })
@@ -156,6 +167,7 @@ function CaseView({ caseId, carModels, isAdmin, onUsage }) {
     {data.job_card?.customer_complaint && <p className={`text-sm text-slate-300 ${wrapClass}`}><b className="text-white">Complaint:</b> {data.job_card.customer_complaint}</p>}
     {item.channel === 'telegram' && open && <Notice>This case was opened in Telegram. Do not use Telegram and this screen for it at the same time.</Notice>}
     {error && <Notice tone="red">{error}</Notice>}
+    {data.request?.status === 'gagal' && open && tab !== 'chat' && <div className="lg:hidden"><Notice tone="red">Last AI request failed: {data.request.error}</Notice></div>}
     {processing && tab !== 'chat' && <div className="lg:hidden"><Notice tone="blue">AI is working…</Notice></div>}
     {open && data.unreviewed_results > 0 && <Notice tone="blue">{data.unreviewed_results} new reading(s) not yet reviewed by the AI. Press Analyse in the chat when you are ready.</Notice>}
     <div className="sticky top-0 z-10 grid grid-cols-3 gap-2 bg-ink py-2 lg:hidden">{TABS.map(([key, label]) => <button type="button" key={key} aria-pressed={tab === key} onClick={() => setTab(key)} className={`min-h-10 rounded-xl text-sm font-bold ${tab === key ? 'bg-electric text-ink' : 'bg-white/5 text-slate-300'}`}>{label}</button>)}</div>
